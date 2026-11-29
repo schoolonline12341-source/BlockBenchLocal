@@ -1,0 +1,55 @@
+{
+  "id": "creeper",
+  "name": "Charged Creeper",
+  "geometry_identifier": "geometry.creeper_custom",
+  "texture_size": 64,
+  "default_color": "#4ea843",
+  "bones": [
+    { "name": "body", "origin": [0, 6, 0] },
+    { "name": "head", "parent": "body", "origin": [0, 18, 0] },
+    { "name": "leg0", "parent": "body", "origin": [-2, 6, 4] },
+    { "name": "leg1", "parent": "body", "origin": [2, 6, 4] },
+    { "name": "leg2", "parent": "body", "origin": [-2, 6, -4] },
+    { "name": "leg3", "parent": "body", "origin": [2, 6, -4] }
+  ],
+  "cubes": [
+    {
+      "name": "head_cube",
+      "parent": "head",
+      "from": [-4, 18, -4],
+      "to": [4, 26, 4],
+      "color": "#55b548",
+      "north_pixels": [
+        { "x": 1, "y": 2, "w": 2, "h": 2, "color": "#132411" },
+        { "x": 5, "y": 2, "w": 2, "h": 2, "color": "#132411" },
+        { "x": 3, "y": 4, "w": 2, "h": 3, "color": "#132411" },
+        { "x": 2, "y": 5, "w": 1, "h": 3, "color": "#132411" },
+        { "x": 5, "y": 5, "w": 1, "h": 3, "color": "#132411" }
+      ]
+    },
+    { "name": "torso_cube", "parent": "body", "from": [-4, 6, -2], "to": [4, 18, 2], "color": "#4aa03f" },
+    { "name": "leg0_cube", "parent": "leg0", "from": [-4, 0, 2], "to": [0, 6, 6], "color": "#3d8b34" },
+    { "name": "leg1_cube", "parent": "leg1", "from": [0, 0, 2], "to": [4, 6, 6], "color": "#3d8b34" },
+    { "name": "leg2_cube", "parent": "leg2", "from": [-4, 0, -6], "to": [0, 6, -2], "color": "#3d8b34" },
+    { "name": "leg3_cube", "parent": "leg3", "from": [0, 0, -6], "to": [4, 6, -2], "color": "#3d8b34" }
+  ],
+  "animations": {
+    "idle": {
+      "loop": true,
+      "length": 1.6,
+      "bones": {
+        "head": { "rotation": { "0.0": [0, -6, 0], "0.8": [0, 6, 0], "1.6": [0, -6, 0] } }
+      }
+    },
+    "walk": {
+      "loop": true,
+      "length": 0.8,
+      "bones": {
+        "leg0": { "rotation": { "0.0": [25, 0, 0], "0.4": [-25, 0, 0], "0.8": [25, 0, 0] } },
+        "leg3": { "rotation": { "0.0": [25, 0, 0], "0.4": [-25, 0, 0], "0.8": [25, 0, 0] } },
+        "leg1": { "rotation": { "0.0": [-25, 0, 0], "0.4": [25, 0, 0], "0.8": [-25, 0, 0] } },
+        "leg2": { "rotation": { "0.0": [-25, 0, 0], "0.4": [25, 0, 0], "0.8": [-25, 0, 0] } }
+      }
+    }
+  }
+}

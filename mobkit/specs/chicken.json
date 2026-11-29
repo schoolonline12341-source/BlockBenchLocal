@@ -1,0 +1,37 @@
+{
+  "id": "chicken",
+  "name": "Golden Chicken",
+  "geometry_identifier": "geometry.golden_chicken",
+  "texture_size": 64,
+  "default_color": "#f8f4e8",
+  "bones": [
+    { "name": "body", "origin": [0, 8, 0] },
+    { "name": "head", "parent": "body", "origin": [0, 9, -4] },
+    { "name": "left_wing", "parent": "body", "origin": [3, 11, 0] },
+    { "name": "right_wing", "parent": "body", "origin": [-3, 11, 0] },
+    { "name": "left_leg", "parent": "body", "origin": [1.5, 5, 1] },
+    { "name": "right_leg", "parent": "body", "origin": [-1.5, 5, 1] }
+  ],
+  "cubes": [
+    { "name": "torso", "parent": "body", "from": [-3, 5, -4], "to": [3, 11, 4], "color": "#fcf8ee" },
+    { "name": "head_c", "parent": "head", "from": [-2, 9, -6], "to": [2, 15, -3], "color": "#fffdf7" },
+    { "name": "beak", "parent": "head", "from": [-2, 11, -8], "to": [2, 13, -6], "color": "#e9a825" },
+    { "name": "wattle", "parent": "head", "from": [-1, 9, -7], "to": [1, 11, -6], "color": "#d9383a" },
+    { "name": "lwing", "parent": "left_wing", "from": [3, 7, -3], "to": [4, 11, 3], "color": "#f2ead6" },
+    { "name": "rwing", "parent": "right_wing", "from": [-4, 7, -3], "to": [-3, 11, 3], "color": "#f2ead6" },
+    { "name": "lleg", "parent": "left_leg", "from": [0.5, 0, 0], "to": [2.5, 5, 2], "color": "#e9a825" },
+    { "name": "rleg", "parent": "right_leg", "from": [-2.5, 0, 0], "to": [-0.5, 5, 2], "color": "#e9a825" }
+  ],
+  "animations": {
+    "walk": {
+      "loop": true,
+      "length": 0.6,
+      "bones": {
+        "left_leg": { "rotation": { "0.0": [28, 0, 0], "0.3": [-28, 0, 0], "0.6": [28, 0, 0] } },
+        "right_leg": { "rotation": { "0.0": [-28, 0, 0], "0.3": [28, 0, 0], "0.6": [-28, 0, 0] } },
+        "left_wing": { "rotation": { "0.0": [0, 0, 0], "0.3": [0, 0, -18], "0.6": [0, 0, 0] } },
+        "right_wing": { "rotation": { "0.0": [0, 0, 0], "0.3": [0, 0, 18], "0.6": [0, 0, 0] } }
+      }
+    }
+  }
+}

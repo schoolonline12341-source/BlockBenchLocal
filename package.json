@@ -1,0 +1,40 @@
+{
+  "name": "blockbench-local",
+  "version": "1.11.1-local.1",
+  "description": "Independent, version-locked Blockbench 5.2.2 + MCP suite (75-tool Base + 59-tool Guide + Self-Hosted Web Studio + Mob Factory + Offline 3D Viewer)",
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "blockbench-mcp": "./bundles/mcp-server.js",
+    "blockbench-studio": "./bundles/mcp-http-server.js"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs --release",
+    "build:dev": "node scripts/build.mjs",
+    "build:release": "node scripts/build.mjs --release",
+    "typecheck": "tsc --noEmit",
+    "studio": "node bundles/mcp-http-server.js",
+    "mcp:stdio": "node bundles/mcp-server.js",
+    "mcp:http": "node bundles/mcp-http-server.js",
+    "configure:clients": "node scripts/configure_ai_clients.mjs",
+    "test:smoke": "node scripts/smoke-test.mjs",
+    "test:origin": "node scripts/verify-bridge-origin.mjs",
+    "test:compat": "node tests/verify_compat_shim.mjs",
+    "test:studio": "node tests/verify_studio_and_http.mjs",
+    "test": "node tests/run_all_tests.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "@types/ws": "8.18.1",
+    "esbuild": "0.24.2",
+    "typescript": "5.9.3",
+    "zod-to-json-schema": "3.24.5"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "ws": "8.21.1",
+    "zod": "3.25.76"
+  },
+  "author": "Renas Demirbas (Base MCP), SwagRee (Guide Plugin), BlockBenchLocal Contributors"
+}

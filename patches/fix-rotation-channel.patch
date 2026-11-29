@@ -1,0 +1,57 @@
+--- /tmp/swagree_bbmcp/packages/plugin/src/bb/inspect.ts	2026-11-28 23:25:57.068733507 +0000
++++ engines/guide-plugin/packages/plugin/src/bb/inspect.ts	2026-11-28 23:52:53.096466719 +0000
+@@ -122,6 +122,7 @@
+           animators?: Record<
+             string,
+             {
++              rotation?: unknown[];
+               rotations?: unknown[];
+               position?: unknown[];
+               scale?: unknown[];
+@@ -141,7 +142,7 @@
+       keyframes: animators.reduce(
+         (sum, animator) =>
+           sum +
+-          (animator.rotations?.length ?? 0) +
++          ((animator.rotation ?? animator.rotations)?.length ?? 0) +
+           (animator.position?.length ?? 0) +
+           (animator.scale?.length ?? 0),
+         0,
+--- /tmp/swagree_bbmcp/packages/plugin/src/commands/animation-edit.ts	2026-11-28 23:25:57.068733507 +0000
++++ engines/guide-plugin/packages/plugin/src/commands/animation-edit.ts	2026-11-28 23:52:59.172525885 +0000
+@@ -8,6 +8,7 @@
+ };
+ type Animator = {
+   group?: { uuid?: string; name?: string };
++  rotation?: Key[];
+   rotations?: Key[];
+   position?: Key[];
+   scale?: Key[];
+@@ -31,10 +32,14 @@
+ }
+ 
+ function channels(animator: Animator): Array<[string, Key[]]> {
+-  return ["rotations", "position", "scale"].flatMap((name) => {
+-    const keys = animator[name as keyof Animator];
+-    return Array.isArray(keys) ? [[name, keys] as [string, Key[]]] : [];
+-  });
++  const rotKeys = animator.rotation ?? animator.rotations;
++  const result: Array<[string, Key[]]> = [];
++  if (Array.isArray(rotKeys)) result.push(["rotation", rotKeys]);
++  for (const name of ["position", "scale"] as const) {
++    const keys = animator[name];
++    if (Array.isArray(keys)) result.push([name, keys]);
++  }
++  return result;
+ }
+ 
+ export function inspectAnimation(opts: { name: string }) {
+@@ -115,7 +120,7 @@
+                 values[i] *= opts.value_scale?.[i] ?? 1;
+               if (opts.mirror_axis) {
+                 if (channel === "position") values[axis] *= -1;
+-                else if (channel === "rotations")
++                else if (channel === "rotation" || channel === "rotations")
+                   for (let i = 0; i < 3; i += 1)
+                     if (i !== axis) values[i] *= -1;
+               }

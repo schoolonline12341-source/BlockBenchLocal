@@ -1,0 +1,37 @@
+--- /tmp/swagree_bbmcp/packages/plugin/src/config.ts	2026-11-28 23:25:57.068733507 +0000
++++ engines/guide-plugin/packages/plugin/src/config.ts	2026-11-28 23:52:48.876425636 +0000
+@@ -26,22 +26,31 @@
+   };
+ }
+ 
++function addCompatSetting(id: string, opts: Record<string, unknown>): void {
++  const g = globalThis as unknown as { Setting?: new (id: string, o: Record<string, unknown>) => unknown };
++  if (typeof g.Setting === "function") {
++    new g.Setting(id, opts);
++    return;
++  }
++  Settings.add?.(id, opts as never);
++}
++
+ export function registerPluginSettings(): void {
+-  Settings.add?.("mcp_port", {
++  addCompatSetting("mcp_port", {
+     value: DEFAULTS.mcpPort,
+     category: "general",
+     name: "MCP Server Port",
+     description: "Loopback HTTP port for in-plugin MCP (127.0.0.1).",
+     type: "number",
+   });
+-  Settings.add?.("mcp_secret", {
++  addCompatSetting("mcp_secret", {
+     value: "dev-local-secret",
+     category: "general",
+     name: "MCP Shared Secret",
+     description: "Bearer token Cursor must send as Authorization: Bearer …",
+     type: "text",
+   });
+-  Settings.add?.("mcp_autostart", {
++  addCompatSetting("mcp_autostart", {
+     value: true,
+     category: "general",
+     name: "Start MCP Server automatically",

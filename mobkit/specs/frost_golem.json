@@ -1,0 +1,56 @@
+{
+  "id": "frost_golem",
+  "name": "Frost Golem",
+  "geometry_identifier": "geometry.frost_golem",
+  "texture_size": 128,
+  "default_color": "#7ec8e3",
+  "bones": [
+    { "name": "root", "origin": [0, 0, 0] },
+    { "name": "torso", "parent": "root", "origin": [0, 14, 0] },
+    { "name": "head", "parent": "torso", "origin": [0, 28, -1] },
+    { "name": "left_arm", "parent": "torso", "origin": [9, 26, 0] },
+    { "name": "right_arm", "parent": "torso", "origin": [-9, 26, 0] },
+    { "name": "left_leg", "parent": "root", "origin": [4, 13, 0] },
+    { "name": "right_leg", "parent": "root", "origin": [-4, 13, 0] }
+  ],
+  "cubes": [
+    { "name": "chest", "parent": "torso", "from": [-8, 17, -5], "to": [8, 28, 5], "color": "#88d4f2" },
+    { "name": "waist_core", "parent": "torso", "from": [-4.5, 12, -3], "to": [4.5, 17, 3], "color": "#5aa7cc" },
+    {
+      "name": "head_block",
+      "parent": "head",
+      "from": [-4, 28, -5],
+      "to": [4, 37, 3],
+      "color": "#a8e6ff",
+      "north_pixels": [
+        { "x": 1, "y": 4, "w": 2, "h": 2, "color": "#00f5d4" },
+        { "x": 5, "y": 4, "w": 2, "h": 2, "color": "#00f5d4" }
+      ]
+    },
+    { "name": "crown_shard", "parent": "head", "from": [-2, 37, -3], "to": [2, 41, 1], "color": "#caf0f8" },
+    { "name": "left_arm_block", "parent": "left_arm", "from": [8, 7, -3], "to": [13, 28, 3], "color": "#6ec1e4", "mirror": true },
+    { "name": "right_arm_block", "parent": "right_arm", "from": [-13, 7, -3], "to": [-8, 28, 3], "color": "#6ec1e4" },
+    { "name": "left_leg_block", "parent": "left_leg", "from": [1.5, 0, -3], "to": [6.5, 13, 3], "color": "#4f95b8", "mirror": true },
+    { "name": "right_leg_block", "parent": "right_leg", "from": [-6.5, 0, -3], "to": [-1.5, 13, 3], "color": "#4f95b8" }
+  ],
+  "animations": {
+    "idle": {
+      "loop": true,
+      "length": 2.4,
+      "bones": {
+        "torso": { "position": { "0.0": [0, 0, 0], "1.2": [0, 0.6, 0], "2.4": [0, 0, 0] } },
+        "head": { "rotation": { "0.0": [0, -5, 0], "1.2": [2, 5, 0], "2.4": [0, -5, 0] } }
+      }
+    },
+    "walk": {
+      "loop": true,
+      "length": 1.2,
+      "bones": {
+        "left_leg": { "rotation": { "0.0": [24, 0, 0], "0.6": [-24, 0, 0], "1.2": [24, 0, 0] } },
+        "right_leg": { "rotation": { "0.0": [-24, 0, 0], "0.6": [24, 0, 0], "1.2": [-24, 0, 0] } },
+        "left_arm": { "rotation": { "0.0": [-20, 0, 0], "0.6": [20, 0, 0], "1.2": [-20, 0, 0] } },
+        "right_arm": { "rotation": { "0.0": [20, 0, 0], "0.6": [-20, 0, 0], "1.2": [20, 0, 0] } }
+      }
+    }
+  }
+}

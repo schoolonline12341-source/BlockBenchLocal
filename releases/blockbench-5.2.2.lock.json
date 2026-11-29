@@ -1,0 +1,51 @@
+{
+  "pinned_version": "5.2.2",
+  "git_tag": "v5.2.2",
+  "git_commit": "c9ace42ef1b770bdadfe656729c7833b8feb37d2",
+  "release_url": "https://github.com/JannisX11/blockbench/releases/tag/v5.2.2",
+  "web_studio_bundled_in_repo": "webapp/",
+  "mcp_plugins_bundled_in_repo": {
+    "base_75_tools": "bundles/blockbench_mcp.js",
+    "guide_59_tools": "bundles/blockbench_mcp_guide.js",
+    "stdio_mcp_server": "bundles/mcp-server.js",
+    "http_studio_mcp_server": "bundles/mcp-http-server.js"
+  },
+  "desktop_artifacts": {
+    "win32_portable_x64": {
+      "filename": "Blockbench_5.2.2_portable.exe",
+      "url": "https://github.com/JannisX11/blockbench/releases/download/v5.2.2/Blockbench_5.2.2_portable.exe",
+      "sha256": "2c29819ac9ad2f0abcfda2ba6eed8a75afcb1ead58412b6f6152d2eb9e81e827",
+      "size_bytes": 96582728
+    },
+    "win32_installer_x64": {
+      "filename": "Blockbench_5.2.2.exe",
+      "url": "https://github.com/JannisX11/blockbench/releases/download/v5.2.2/Blockbench_5.2.2.exe",
+      "sha256": "de14d72e27a6598ad5595ca5e66c15ea0e360de5218207f934572265245a2bc1",
+      "size_bytes": 96934864
+    },
+    "darwin_arm64": {
+      "filename": "Blockbench_arm64_5.2.2.dmg",
+      "url": "https://github.com/JannisX11/blockbench/releases/download/v5.2.2/Blockbench_arm64_5.2.2.dmg",
+      "sha256": "0d072bf863ee3e0bcaecbd0de67a5ffd29dfbf6ee2e8fe5eeb872a14331c5c03",
+      "size_bytes": 115258062
+    },
+    "darwin_x64": {
+      "filename": "Blockbench_x64_5.2.2.dmg",
+      "url": "https://github.com/JannisX11/blockbench/releases/download/v5.2.2/Blockbench_x64_5.2.2.dmg",
+      "sha256": "d743fa5d92db3e5081a450ca91ab0536c7a62ac12b9c1a7374040e2524a15469",
+      "size_bytes": 120714474
+    },
+    "linux_appimage_x64": {
+      "filename": "Blockbench_5.2.2.AppImage",
+      "url": "https://github.com/JannisX11/blockbench/releases/download/v5.2.2/Blockbench_5.2.2.AppImage",
+      "sha256": "375fb8da33b8b9ad0f1f790836ed83020b6e987a56e23184d31d6ccf3132ac3b",
+      "size_bytes": 120531032
+    },
+    "linux_deb_amd64": {
+      "filename": "Blockbench_5.2.2.deb",
+      "url": "https://github.com/JannisX11/blockbench/releases/download/v5.2.2/Blockbench_5.2.2.deb",
+      "sha256": "76ea903a2d0086a112f177586efdeba9a1a87ea0218b2f1bbb4b2dc3ce177031",
+      "size_bytes": 86646422
+    }
+  }
+}

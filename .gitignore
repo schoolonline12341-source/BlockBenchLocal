@@ -1,0 +1,15 @@
+node_modules/
+dist/
+e2e-output/
+blockbench-portable-data/
+blockbench-desktop-bin/
+output/*.tmp
+
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
+__pycache__/
+*.pyc
+output/tmp/
