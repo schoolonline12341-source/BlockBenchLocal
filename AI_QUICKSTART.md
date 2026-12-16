@@ -18,7 +18,7 @@ node scripts/call-tool.mjs --list
 node scripts/call-tool.mjs create_project '{"name":"ember_hound","format":"bedrock"}'
 node scripts/call-tool.mjs add_groups '{"groups":[{"name":"root","origin":[0,0,0]},{"name":"body","parent":"root","origin":[0,7,0]},{"name":"head","parent":"body","origin":[0,9,-6]}]}'
 node scripts/call-tool.mjs add_cubes '{"cubes":[{"name":"torso","parent":"body","from":[-3,5,-6],"to":[3,10,6]},{"name":"snout","parent":"head","from":[-2.5,7,-11],"to":[2.5,11,-6]}]}'
-node scripts/call-tool.mjs generate_texture_template '{"name":"ember_hound_tex","apply":true}'
+node scripts/call-tool.mjs generate_texture_template '{"name":"ember_hound_tex","rearrange_uv":true}'
 node scripts/call-tool.mjs paint_faces '{"targets":[{"element":"torso","faces":"all","color":"#c05621"},{"element":"snout","faces":"all","color":"#ed8936"}]}'
 node scripts/call-tool.mjs validate_model '{}'
 node scripts/call-tool.mjs project_file '{"action":"save","path":"output/ember_hound.bbmodel"}'

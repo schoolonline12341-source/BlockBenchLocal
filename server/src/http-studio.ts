@@ -49,10 +49,95 @@ const OUTPUT_DIR = path.resolve(process.env.BB_OUTPUT_DIR || path.join(ROOT, 'ou
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 fs.mkdirSync(path.join(OUTPUT_DIR, 'tmp'), { recursive: true });
 
+interface CliConfig {
+  host: string;
+  port: number;
+  authToken: string;
+  bridgePort?: number;
+}
+
+function parsePortValue(raw: string, source: string): number {
+  const n = Number(raw);
+  if (!raw || !Number.isInteger(n) || n < 0 || n > 65535) {
+    console.error(`[studio] ERROR: Invalid port "${raw}" from ${source} (expected integer 0..65535).`);
+    process.exit(2);
+  }
+  return n;
+}
+
+function printStudioUsage(): void {
+  console.error([
+    `BlockBenchLocal Studio + Streamable-HTTP MCP Server (${SERVER_VERSION})`,
+    '',
+    'Usage:',
+    '  node bundles/mcp-http-server.js [--port <port>] [--host <addr>] [--token <secret>] [--bridge-port <port>]',
+    '',
+    'Options:',
+    '  -p, --port <port>        HTTP port to listen on (default: PORT, MCP_HTTP_PORT, or 8080)',
+    '      --host <addr>        Bind address (default: HOST or 127.0.0.1; non-loopback requires --token / MCP_AUTH_TOKEN)',
+    '      --token <secret>     Bearer token required on /mcp (overrides MCP_AUTH_TOKEN)',
+    '      --bridge-port <port> Local WebSocket bridge port for Desktop/Relay (overrides BB_BRIDGE_PORT, default: 8188)',
+    '  -h, --help               Show this help message and exit',
+  ].join('\n'));
+}
+
+function parseStudioCli(argv: string[]): CliConfig {
+  let host = (process.env.HOST || '127.0.0.1').trim();
+  const envPortRaw = process.env.PORT || process.env.MCP_HTTP_PORT;
+  let port = envPortRaw !== undefined && envPortRaw !== ''
+    ? parsePortValue(envPortRaw, process.env.PORT ? 'PORT' : 'MCP_HTTP_PORT')
+    : 8080;
+  let authToken = process.env.MCP_AUTH_TOKEN || '';
+  let bridgePort: number | undefined;
+
+  const takeValue = (idx: number, flag: string): string => {
+    const val = argv[idx + 1];
+    if (val === undefined || val.startsWith('-')) {
+      console.error(`[studio] ERROR: Flag ${flag} requires a value. Run with --help for usage.`);
+      process.exit(2);
+    }
+    return val;
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') {
+      printStudioUsage();
+      process.exit(0);
+    } else if (arg === '--port' || arg === '-p') {
+      port = parsePortValue(takeValue(i++, arg), arg);
+    } else if (arg.startsWith('--port=')) {
+      port = parsePortValue(arg.slice('--port='.length), '--port');
+    } else if (arg === '--host') {
+      host = takeValue(i++, arg).trim();
+    } else if (arg.startsWith('--host=')) {
+      host = arg.slice('--host='.length).trim();
+    } else if (arg === '--token') {
+      authToken = takeValue(i++, arg);
+    } else if (arg.startsWith('--token=')) {
+      authToken = arg.slice('--token='.length);
+    } else if (arg === '--bridge-port') {
+      bridgePort = parsePortValue(takeValue(i++, arg), arg);
+    } else if (arg.startsWith('--bridge-port=')) {
+      bridgePort = parsePortValue(arg.slice('--bridge-port='.length), '--bridge-port');
+    } else {
+      console.error(`[studio] ERROR: Unknown CLI argument "${arg}". Run with --help for supported flags (--port, --host, --token, --bridge-port).`);
+      process.exit(2);
+    }
+  }
+
+  return { host, port, authToken, bridgePort };
+}
+
+const CLI = parseStudioCli(process.argv.slice(2));
+if (CLI.bridgePort !== undefined) {
+  process.env.BB_BRIDGE_PORT = String(CLI.bridgePort);
+}
+
 // Security default (Audit A1): bind strictly to loopback unless explicitly configured AND authenticated.
-const HOST = (process.env.HOST || '127.0.0.1').trim();
-const PORT = Number(process.env.PORT || process.env.MCP_HTTP_PORT || 8080);
-const AUTH_TOKEN = process.env.MCP_AUTH_TOKEN || '';
+const HOST = CLI.host;
+const PORT = CLI.port;
+const AUTH_TOKEN = CLI.authToken;
 const AUDIT_LOG = process.env.MCP_AUDIT_LOG || '';
 
 export function isLoopbackHost(host: string): boolean {
@@ -854,14 +939,28 @@ async function main() {
   // Also start the 127.0.0.1:8188 Desktop/Relay bridge hub so stdio MCP servers & Desktop Blockbench share the hub!
   await startBridge();
 
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `[studio] ERROR: Port ${PORT} on ${HOST} is already in use (EADDRINUSE). ` +
+        `Pass --port <port> or set MCP_HTTP_PORT=<port>.`,
+      );
+    } else {
+      console.error(`[studio] ERROR: Failed to listen on ${HOST}:${PORT}: ${err.message}`);
+    }
+    process.exit(1);
+  });
+
   httpServer.listen(PORT, HOST, () => {
+    const addr = httpServer.address();
+    const boundPort = typeof addr === 'object' && addr ? addr.port : PORT;
     const displayHost = HOST === '0.0.0.0' ? '127.0.0.1' : HOST;
-    console.error(`[studio] BlockBenchLocal Studio (Frozen Blockbench 5.2.2) listening on http://${HOST}:${PORT}`);
-    console.error(`[studio]   • Blockbench 5.2.2 Studio : http://${displayHost}:${PORT}/`);
-    console.error(`[studio]   • Control Center & Config : http://${displayHost}:${PORT}/dashboard`);
-    console.error(`[studio]   • Streamable HTTP MCP     : http://${displayHost}:${PORT}/mcp`);
-    console.error(`[studio]   • AI Manifest (/llms.txt) : http://${displayHost}:${PORT}/llms.txt`);
-    console.error(`[studio]   • 3D Mob Viewer           : http://${displayHost}:${PORT}/viewer`);
+    console.error(`[studio] BlockBenchLocal Studio (Frozen Blockbench 5.2.2) listening on http://${HOST}:${boundPort}`);
+    console.error(`[studio]   • Blockbench 5.2.2 Studio : http://${displayHost}:${boundPort}/`);
+    console.error(`[studio]   • Control Center & Config : http://${displayHost}:${boundPort}/dashboard`);
+    console.error(`[studio]   • Streamable HTTP MCP     : http://${displayHost}:${boundPort}/mcp`);
+    console.error(`[studio]   • AI Manifest (/llms.txt) : http://${displayHost}:${boundPort}/llms.txt`);
+    console.error(`[studio]   • 3D Mob Viewer           : http://${displayHost}:${boundPort}/viewer`);
   });
 }
 

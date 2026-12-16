@@ -284,6 +284,25 @@ impl HuffmanTree {
     }
 }
 
+pub fn inflate_zlib(data: &[u8], expected_cap: usize) -> Result<Vec<u8>, String> {
+    if data.len() < 6 {
+        return Err("zlib stream too short".into());
+    }
+    let cmf = data[0];
+    let flg = data[1];
+    if (cmf & 0x0f) != 8 {
+        return Err(format!("unsupported zlib compression method {}", cmf & 0x0f));
+    }
+    if ((u16::from(cmf) << 8) | u16::from(flg)) % 31 != 0 {
+        return Err("invalid zlib header FCHECK checksum".into());
+    }
+    let header_len = if (flg & 0x20) != 0 { 6 } else { 2 };
+    if data.len() <= header_len {
+        return Err("truncated zlib payload".into());
+    }
+    inflate_raw(&data[header_len..], expected_cap)
+}
+
 fn inflate_raw(data: &[u8], expected_cap: usize) -> Result<Vec<u8>, String> {
     let mut reader = BitReader::new(data);
     let mut out = Vec::with_capacity(expected_cap.min(16 * 1024 * 1024));

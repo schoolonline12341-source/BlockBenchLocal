@@ -1,8 +1,9 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { onExternalTools } from './bridge';
 import { registerTools, syncExternalTools } from './tools';
+import { strictifyToolInputSchema } from './tools/shared';
 
-export const SERVER_VERSION = '1.11.1-local.2';
+export const SERVER_VERSION = '1.11.1-local.3';
 
 export const SERVER_INSTRUCTIONS = [
   'Blockbench modeling conventions (Minecraft-style):',
@@ -31,6 +32,27 @@ export function createBlockbenchMcpServer(): { server: McpServer; dispose: () =>
   }, {
     instructions: SERVER_INSTRUCTIONS,
   });
+
+  // Ensure omitted `arguments` (`undefined`) on 0-arg or all-optional tools parses against `{}`
+  const anyServer = server as any;
+  if (typeof anyServer.validateToolInput === 'function') {
+    const origValidateToolInput = anyServer.validateToolInput.bind(server);
+    anyServer.validateToolInput = (tool: unknown, args: unknown, toolName: string) => (
+      origValidateToolInput(tool, args ?? {}, toolName)
+    );
+  }
+
+  // Enforce strict unknown-key rejection across all 75 built-in MCP tools before handler execution
+  const origRegisterTool = server.registerTool.bind(server) as (...a: any[]) => any;
+  (server as any).registerTool = (name: string, config: any, cb: any) => origRegisterTool(
+    name,
+    {
+      ...config,
+      inputSchema: strictifyToolInputSchema(config?.inputSchema),
+    },
+    cb,
+  );
+
   registerTools(server);
   const unsubscribe = onExternalTools((tools) => syncExternalTools(server, tools));
   return { server, dispose: unsubscribe };

@@ -18,39 +18,68 @@ const serverBundle = fs.existsSync(path.join(root, 'bundles', 'mcp-server.js'))
   ? path.join(root, 'bundles', 'mcp-server.js')
   : path.join(root, 'dist', 'mcp-server.js');
 
-const argv = process.argv.slice(2);
+const rawArgv = process.argv.slice(2);
 let imagesDir = null;
-const imgFlag = argv.indexOf('--images');
-if (imgFlag >= 0) {
-  imagesDir = argv[imgFlag + 1];
-  argv.splice(imgFlag, 2);
-}
-
 let stateFile = process.env.BB_HEADLESS_STATE_FILE || path.join(root, 'output', '.headless-session.json');
-const stateFlag = argv.indexOf('--state');
-if (stateFlag >= 0) {
-  stateFile = path.resolve(argv[stateFlag + 1]);
-  argv.splice(stateFlag, 2);
+let forceHeadless = false;
+let isList = false;
+let isBatch = false;
+let schemaTarget = null;
+let showHelp = false;
+const positional = [];
+
+for (let i = 0; i < rawArgv.length; i++) {
+  const a = rawArgv[i];
+  if (a === '--help' || a === '-h') {
+    showHelp = true;
+  } else if (a === '--list' || (positional.length === 0 && a === 'list')) {
+    isList = true;
+  } else if (a === '--batch' || (positional.length === 0 && a === 'batch')) {
+    isBatch = true;
+  } else if (a === '--schema') {
+    if (!rawArgv[i + 1]) {
+      console.error('ERROR: --schema requires a <tool_name> argument');
+      process.exit(2);
+    }
+    schemaTarget = rawArgv[++i];
+  } else if (a === '--headless') {
+    forceHeadless = true;
+  } else if (a === '--images') {
+    if (!rawArgv[i + 1]) {
+      console.error('ERROR: --images requires a <dir> argument');
+      process.exit(2);
+    }
+    imagesDir = rawArgv[++i];
+  } else if (a === '--state') {
+    if (!rawArgv[i + 1]) {
+      console.error('ERROR: --state requires a <file> argument');
+      process.exit(2);
+    }
+    stateFile = path.resolve(rawArgv[++i]);
+  } else if (a.startsWith('-')) {
+    console.error(`ERROR: Unknown CLI flag "${a}". Run with --help for usage.`);
+    process.exit(2);
+  } else {
+    positional.push(a);
+  }
 }
 
-const isList = argv[0] === '--list' || argv[0] === 'list';
-const isBatch = argv[0] === '--batch' || argv[0] === 'batch';
-
-if (!argv[0] || argv[0] === '--help' || argv[0] === '-h') {
+if (showHelp || (!isList && !isBatch && !schemaTarget && positional.length === 0)) {
   console.error([
     'Usage:',
     '  node scripts/call-tool.mjs --list',
-    '  node scripts/call-tool.mjs <tool_name> [\'<json_args>\'] [--images <dir>] [--state <file>]',
-    '  node scripts/call-tool.mjs --batch <steps.json> [--images <dir>] [--state <file>]',
+    '  node scripts/call-tool.mjs --schema <tool_name>',
+    '  node scripts/call-tool.mjs <tool_name> [\'<json_args>\'] [--images <dir>] [--state <file>] [--headless]',
+    '  node scripts/call-tool.mjs --batch <steps.json> [--images <dir>] [--state <file>] [--headless]',
   ].join('\n'));
-  process.exit(argv[0] ? 0 : 2);
+  process.exit(showHelp ? 0 : 2);
 }
 
 const child = spawn(process.execPath, [serverBundle], {
   env: {
     ...process.env,
     BB_BRIDGE_PORT: process.env.BB_BRIDGE_PORT || '8188',
-    BB_PURE_HEADLESS: process.env.BB_PURE_HEADLESS ?? '1',
+    BB_PURE_HEADLESS: forceHeadless ? '1' : (process.env.BB_PURE_HEADLESS ?? '1'),
     BB_HEADLESS_STATE_FILE: stateFile,
   },
   stdio: ['pipe', 'pipe', 'pipe'],
@@ -109,7 +138,7 @@ try {
   await rpc('initialize', {
     protocolVersion: '2025-06-18',
     capabilities: {},
-    clientInfo: { name: 'blockbench-call-cli', version: '1.11.1-local.2' },
+    clientInfo: { name: 'blockbench-call-cli', version: '1.11.1-local.3' },
   });
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
 
@@ -120,8 +149,22 @@ try {
       count: tools.length,
       tools: tools.map((t) => ({ name: t.name, description: (t.description || '').split('\n')[0] })),
     }, null, 2));
+  } else if (schemaTarget) {
+    const res = await rpc('tools/list', {});
+    const tools = res.result?.tools ?? [];
+    const found = tools.find((t) => t.name === schemaTarget);
+    if (!found) {
+      throw new Error(`Tool "${schemaTarget}" not found in tools/list (${tools.length} registered tools)`);
+    }
+    console.log(JSON.stringify({
+      name: found.name,
+      title: found.title,
+      description: found.description,
+      inputSchema: found.inputSchema,
+      annotations: found.annotations,
+    }, null, 2));
   } else if (isBatch) {
-    const batchFile = argv[1];
+    const batchFile = positional[0];
     if (!batchFile) throw new Error('Missing path to batch JSON file');
     const steps = JSON.parse(fs.readFileSync(path.resolve(batchFile), 'utf8'));
     if (!Array.isArray(steps)) throw new Error('Batch JSON must be an array of { "tool": "...", "args": {...} }');
@@ -143,11 +186,14 @@ try {
     }
     console.log(JSON.stringify({ ok: exitCode === 0, executed: results.length, results }, null, 2));
   } else {
-    const name = argv[0];
+    if (positional.length > 2) {
+      throw new Error(`Unexpected extra positional argument "${positional[2]}". Pass JSON arguments as a single quoted string.`);
+    }
+    const name = positional[0];
     let args = {};
-    if (argv[1]) {
+    if (positional[1]) {
       try {
-        args = JSON.parse(argv[1]);
+        args = JSON.parse(positional[1]);
       } catch (err) {
         console.error(`arguments must be valid JSON: ${err.message}`);
         process.exit(2);

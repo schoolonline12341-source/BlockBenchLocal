@@ -69,6 +69,80 @@ export interface GroupAction {
 }
 
 /**
+ * Recursively upgrade every Zod v3 ZodObject inside a schema to `.strict()` so
+ * unknown or misspelled keys (e.g. `nmae`, `orign`, `format_version`) fail MCP
+ * input validation with `unrecognized_keys` BEFORE any tool handler executes.
+ * Leaves `z.record(...)` and Zod v4 external schemas (`_zod !== undefined`) untouched.
+ */
+export function strictifyZodType<T extends z.ZodTypeAny>(schema: T): T {
+  const anySchema = schema as any;
+  if (!anySchema || typeof anySchema !== 'object' || anySchema._zod !== undefined) {
+    return schema;
+  }
+  const def = anySchema._def;
+  if (!def || typeof def.typeName !== 'string') {
+    return schema;
+  }
+  const preserveDesc = (next: any): T => (
+    typeof anySchema.description === 'string' && next.description !== anySchema.description
+      ? next.describe(anySchema.description)
+      : next
+  );
+
+  switch (def.typeName) {
+    case 'ZodObject': {
+      const rawShape: z.ZodRawShape = typeof def.shape === 'function' ? def.shape() : def.shape;
+      const strictShape: z.ZodRawShape = {};
+      for (const [k, v] of Object.entries(rawShape)) {
+        strictShape[k] = strictifyZodType(v as z.ZodTypeAny);
+      }
+      return preserveDesc(z.object(strictShape).strict());
+    }
+    case 'ZodArray':
+      return preserveDesc(new z.ZodArray({ ...def, type: strictifyZodType(def.type) }));
+    case 'ZodOptional':
+      return preserveDesc(strictifyZodType(def.innerType).optional());
+    case 'ZodNullable':
+      return preserveDesc(strictifyZodType(def.innerType).nullable());
+    case 'ZodDefault':
+      return preserveDesc(new z.ZodDefault({ ...def, innerType: strictifyZodType(def.innerType) }));
+    case 'ZodUnion':
+      return preserveDesc(new z.ZodUnion({ ...def, options: def.options.map((o: z.ZodTypeAny) => strictifyZodType(o)) }));
+    case 'ZodRecord':
+      return preserveDesc(new z.ZodRecord({ ...def, valueType: strictifyZodType(def.valueType) }));
+    default:
+      return schema;
+  }
+}
+
+/**
+ * Convert a raw shape `{ key: z.ZodType }` (including `{}` / `undefined` for zero-arg tools)
+ * or a `ZodObject` into a strict `ZodObject` that rejects unrecognized keys.
+ * External plugin schemas (`z4.object({}).loose()`) pass through unchanged.
+ */
+export function strictifyToolInputSchema(inputSchema: unknown): any {
+  if (inputSchema === undefined || inputSchema === null) {
+    return z.object({}).strict();
+  }
+  const anySchema = inputSchema as any;
+  if (typeof anySchema === 'object' && anySchema._zod !== undefined) {
+    // External plugin tool schema (Zod v4 loose passthrough with custom JSON Schema metadata)
+    return inputSchema;
+  }
+  if (typeof anySchema === 'object' && anySchema._def !== undefined) {
+    return strictifyZodType(anySchema as z.ZodTypeAny);
+  }
+  if (typeof anySchema === 'object') {
+    const strictShape: z.ZodRawShape = {};
+    for (const [k, v] of Object.entries(anySchema as z.ZodRawShape)) {
+      strictShape[k] = strictifyZodType(v);
+    }
+    return z.object(strictShape).strict();
+  }
+  return inputSchema;
+}
+
+/**
  * One tool with an "action" argument for several rarely used commands. A client
  * that loads every schema up front (Claude Desktop) then pays for one schema, and
  * params shared by the actions (pixel-art style options) are listed only once.
@@ -106,9 +180,9 @@ export function registerGroup(server: McpServer, name: string, opts: {
   }, async ({ action, ...params }: any) => {
     const a = opts.actions[action];
     // The merged schema makes every param optional; check this action's own schema (and reject other actions' params).
-    const parsed = z.object({ ...a.inputSchema, ...a.sharedParams }).strict().safeParse(params);
+    const parsed = strictifyToolInputSchema({ ...a.inputSchema, ...a.sharedParams }).safeParse(params);
     if (!parsed.success) {
-      const issues = parsed.error.issues.map((i) => `${i.path.join('.') || 'params'}: ${i.message}`).join('; ');
+      const issues = parsed.error.issues.map((i: any) => `${i.path.join('.') || 'params'}: ${i.message}`).join('; ');
       return errorResult(new Error(`${name} action "${action}": ${issues}`));
     }
     return (a.handler ?? forward(a.command, a.timeoutMs))(parsed.data);

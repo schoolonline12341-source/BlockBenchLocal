@@ -11,7 +11,9 @@ import { randomUUID } from 'node:crypto';
 import { headlessEnabled, ensureBlockbench } from './headless';
 import { pureHeadlessEnabled, executeHeadlessCommand } from './headless-engine';
 
-const PORT = Number(process.env.BB_BRIDGE_PORT || 8188);
+function getBridgePort(): number {
+  return Number(process.env.BB_BRIDGE_PORT || 8188);
+}
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
@@ -162,7 +164,7 @@ export function acceptBridgeSocket(socket: WebSocket) {
 export function getBridgeStats() {
   return {
     mode,
-    bridge_port: PORT,
+    bridge_port: getBridgePort(),
     connected: isConnected(),
     plugin_windows: plugins.filter((p) => p.readyState === WebSocket.OPEN).length,
     relay_clients: clients.size,
@@ -172,10 +174,11 @@ export function getBridgeStats() {
 }
 
 function startHub(): Promise<boolean> {
+  const port = getBridgePort();
   return new Promise((resolve) => {
     const wss = new WebSocketServer({
       host: '127.0.0.1',
-      port: PORT,
+      port,
       maxPayload: 64 * 1024 * 1024,
       verifyClient: ({ origin }: { origin?: string }) => {
         if (isAllowedOrigin(origin)) return true;
@@ -185,7 +188,7 @@ function startHub(): Promise<boolean> {
     });
     wss.on('listening', () => {
       mode = 'hub';
-      console.error(`[bridge] hub: WebSocket server listening on ws://127.0.0.1:${PORT}`);
+      console.error(`[bridge] hub: WebSocket server listening on ws://127.0.0.1:${port}`);
       resolve(true);
     });
     wss.on('error', (err: any) => {
@@ -203,8 +206,9 @@ function startHub(): Promise<boolean> {
 // ────────────────────────────── client mode ──────────────────────────────
 
 function startClient(): Promise<boolean> {
+  const port = getBridgePort();
   return new Promise((resolve) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${PORT}/blockbench`);
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/blockbench`);
     let settled = false;
     socket.on('open', () => {
       mode = 'client';

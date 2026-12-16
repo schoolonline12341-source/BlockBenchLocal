@@ -11,6 +11,7 @@ pub struct PackOptions {
     pub display_name: Option<String>,
     pub namespace: String,
     pub seed: Option<String>,
+    pub no_clobber: bool,
 }
 
 pub struct PackResult {
@@ -20,9 +21,17 @@ pub struct PackResult {
     pub bp_uuid: String,
     pub archived_files: usize,
     pub size_bytes: usize,
+    pub overwrote_existing: bool,
 }
 
 pub fn pack_mcaddon(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackResult, String> {
+    let overwrote_existing = output.exists();
+    if overwrote_existing && opts.no_clobber {
+        return Err(format!(
+            "refusing to overwrite existing {} (--no-clobber is set)",
+            output.display()
+        ));
+    }
     let (mob_id, display_name, mut geo_doc, mut anim_doc, png_bytes) =
         load_pack_inputs(input, opts)?;
     let ns = sanitize_id(&opts.namespace);
@@ -179,6 +188,7 @@ pub fn pack_mcaddon(input: &Path, output: &Path, opts: &PackOptions) -> Result<P
         bp_uuid: bp_header_uuid,
         archived_files: total_files,
         size_bytes: zip_bytes.len(),
+        overwrote_existing,
     })
 }
 

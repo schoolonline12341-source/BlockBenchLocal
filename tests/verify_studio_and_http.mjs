@@ -57,19 +57,59 @@ async function waitForPort(port, tries = 40) {
   );
 }
 
-const proc = spawn(process.execPath, [serverBundle], {
-  env: {
-    ...process.env,
-    PORT: String(HTTP_PORT),
-    BB_BRIDGE_PORT: String(BRIDGE_PORT),
-    MCP_AUTH_TOKEN: TOKEN,
+// 0b. Usecheck F3: Unknown CLI flags fail loudly (exit 2) instead of silently binding 8080
+{
+  const unknownFlag = spawnSync(process.execPath, [serverBundle, '--bogus-flag'], {
+    env: { ...process.env, PORT: '', MCP_HTTP_PORT: '' },
+    timeout: 5000,
+    encoding: 'utf8',
+  });
+  check(
+    'Unknown CLI flag rejected loudly with exit code 2 (Usecheck F3)',
+    unknownFlag.status === 2 && /Unknown CLI argument/i.test(unknownFlag.stderr || ''),
+    `exit=${unknownFlag.status} stderr=${unknownFlag.stderr}`,
+  );
+}
+
+// Start Studio using CLI flags (--port, --bridge-port, --token) with PORT/MCP_HTTP_PORT unset (Usecheck F3)
+const cleanEnv = { ...process.env };
+delete cleanEnv.PORT;
+delete cleanEnv.MCP_HTTP_PORT;
+delete cleanEnv.MCP_AUTH_TOKEN;
+delete cleanEnv.BB_BRIDGE_PORT;
+
+const proc = spawn(
+  process.execPath,
+  [serverBundle, '--port', String(HTTP_PORT), '--bridge-port', String(BRIDGE_PORT), '--token', TOKEN],
+  {
+    env: cleanEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
   },
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
+);
 
 try {
   const ready = await waitForPort(HTTP_PORT);
-  if (!ready) throw new Error('HTTP Studio server did not start in time');
+  if (!ready) throw new Error('HTTP Studio server did not start on --port in time');
+  check('mcp-http-server.js honours --port, --bridge-port, and --token CLI flags (Usecheck F3)', true);
+
+  // Usecheck F3: EADDRINUSE on already-bound port prints clean guidance and NO unhandled stack trace
+  {
+    const busyRun = spawnSync(
+      process.execPath,
+      [serverBundle, '--port', String(HTTP_PORT), '--bridge-port', String(BRIDGE_PORT + 2)],
+      { env: cleanEnv, timeout: 5000, encoding: 'utf8' },
+    );
+    const errText = busyRun.stderr || '';
+    check(
+      'EADDRINUSE exits cleanly with --port / MCP_HTTP_PORT guidance and no raw stack trace (Usecheck F3)',
+      busyRun.status === 1
+        && /EADDRINUSE/i.test(errText)
+        && /--port|MCP_HTTP_PORT/.test(errText)
+        && !/Unhandled 'error' event/i.test(errText)
+        && !/setupListenHandle/.test(errText),
+      `exit=${busyRun.status} stderr=${errText}`,
+    );
+  }
 
   const base = `http://127.0.0.1:${HTTP_PORT}`;
 

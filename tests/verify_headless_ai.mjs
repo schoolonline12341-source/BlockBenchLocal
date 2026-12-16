@@ -3,10 +3,11 @@
 // Specifically exercises DEFAULT / BARE identifiers (`name: "idle"`, omitted `model_identifier`,
 // and Blockbench 5.x `.bbmodel` files with bare `model_identifier` & bare animation names).
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -35,9 +36,72 @@ function runCli(args) {
 }
 
 try {
-  // 1. `--list` returns all 75 MCP tools
+  // 1. `--list` returns all 75 MCP tools & `--schema` shows additionalProperties:false across ALL 75 tools (Usecheck F1)
   const listRes = runCli(['--list']);
   check(`call-tool.mjs --list returns 75 tools (${listRes.count})`, listRes.count === 75);
+
+  const createProjSchema = runCli(['--schema', 'create_project']);
+  check(
+    'call-tool.mjs --schema create_project advertises additionalProperties:false (Usecheck F1)',
+    createProjSchema.inputSchema?.additionalProperties === false,
+    JSON.stringify(createProjSchema.inputSchema),
+  );
+
+  // 1b. Exact Usecheck F1 reproduction: misspelled `nmae` + `format_version` on `create_project`
+  // MUST fail BEFORE handler execution with ZERO project created!
+  const typoRun = spawnSync(
+    process.execPath,
+    [callScript, 'create_project', JSON.stringify({ name: 'typo_test', nmae: 'oops', format_version: '1.21.0' })],
+    {
+      cwd: root,
+      env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+      encoding: 'utf8',
+    },
+  );
+  const typoOut = `${typoRun.stdout || ''}\n${typoRun.stderr || ''}`;
+  const statusAfterTypo = runCli(['get_status', '{}']);
+  check(
+    'create_project with misspelled "nmae" & "format_version" fails with unrecognized_keys (Usecheck F1)',
+    typoRun.status !== 0 && typoOut.includes('nmae') && typoOut.includes('format_version'),
+    typoOut,
+  );
+  check(
+    'Rejected create_project applied ZERO side effects — project_open remains false (Usecheck F1)',
+    statusAfterTypo.project_open === false,
+    JSON.stringify(statusAfterTypo),
+  );
+
+  // Also verify strict rejection on 0-arg tools, registerGroup tools, and unknown CLI flags
+  const zeroArgTypo = spawnSync(
+    process.execPath,
+    [callScript, 'list_formats', JSON.stringify({ bogus_param: true })],
+    {
+      cwd: root,
+      env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+      encoding: 'utf8',
+    },
+  );
+  check(
+    'Zero-arg tool (list_formats) rejects unknown parameter "bogus_param" (Usecheck F1)',
+    zeroArgTypo.status !== 0 && `${zeroArgTypo.stdout}\n${zeroArgTypo.stderr}`.includes('bogus_param'),
+  );
+
+  const groupTypo = spawnSync(
+    process.execPath,
+    [callScript, 'project_file', JSON.stringify({ action: 'save', path: '/tmp/nope.bbmodel', nmae: 'oops' })],
+    {
+      cwd: root,
+      env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+      encoding: 'utf8',
+    },
+  );
+  check(
+    'Action-dispatcher tool (project_file) rejects unknown parameter "nmae" (Usecheck F1)',
+    groupTypo.status !== 0 && `${groupTypo.stdout}\n${groupTypo.stderr}`.includes('nmae'),
+  );
+
+  const cliFlagTypo = spawnSync(process.execPath, [callScript, '--bogus-flag'], { cwd: root, encoding: 'utf8' });
+  check('call-tool.mjs rejects unknown CLI flag with exit code 2', cliFlagTypo.status === 2);
 
   // 2. Step-by-step persistent CLI session using BARE/DEFAULT identifiers (Recheck #1 & #2)
   const created = runCli(['create_project', JSON.stringify({
@@ -66,7 +130,7 @@ try {
   })]);
   check('Headless CLI add_cubes adds geometry', cubes.added === 2);
 
-  const packed = runCli(['generate_texture_template', JSON.stringify({ name: 'scarab_tex', apply: true })]);
+  const packed = runCli(['generate_texture_template', JSON.stringify({ name: 'scarab_tex', rearrange_uv: true })]);
   check('Headless CLI generate_texture_template packs non-overlapping box UVs', packed.generated === true && packed.packed_cubes === 2);
 
   const painted = runCli(['paint_faces', JSON.stringify({
@@ -184,6 +248,100 @@ try {
     execFileSync('python3', [path.join(root, 'mobkit', 'validate_bedrock.py'), exGeo, exAnim], { stdio: 'pipe' });
     check(`Headless open+export of examples/${exName}.bbmodel passes validate_bedrock.py`, true);
   }
+  // 5. Usecheck F1 nested object strictness: `add_cubes` with misspelled `orign` rejected with zero cubes added
+  const beforeOutline = runCli(['list_outline', '{}']);
+  const nestedTypo = spawnSync(
+    process.execPath,
+    [callScript, 'add_cubes', JSON.stringify({ cubes: [{ name: 'bad', from: [0, 0, 0], to: [2, 2, 2], orign: [0, 0, 0] }] })],
+    {
+      cwd: root,
+      env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+      encoding: 'utf8',
+    },
+  );
+  const afterOutline = runCli(['list_outline', '{}']);
+  check(
+    'Nested object typo ("orign" in add_cubes) rejected with zero cubes added (Usecheck F1)',
+    nestedTypo.status !== 0
+      && `${nestedTypo.stdout}\n${nestedTypo.stderr}`.includes('orign')
+      && JSON.stringify(beforeOutline) === JSON.stringify(afterOutline),
+  );
+
+  // 6. Usecheck F2 negative control: exported .geo.json with `size: [0, 0, 0]` MUST fail validate_bedrock.py AND check_addon.py
+  const zeroCubeGeo = JSON.parse(fs.readFileSync(geoPath, 'utf8'));
+  zeroCubeGeo['minecraft:geometry'][0].bones.find((b) => Array.isArray(b.cubes) && b.cubes.length > 0).cubes[0].size = [0, 0, 0];
+  const badGeoPath = path.join(tmpDir, 'zero_cube.geo.json');
+  fs.writeFileSync(badGeoPath, JSON.stringify(zeroCubeGeo, null, 2));
+  const badGeoCheck = spawnSync('python3', [path.join(root, 'mobkit', 'validate_bedrock.py'), badGeoPath], { encoding: 'utf8' });
+  check(
+    'Negative control: [0,0,0] cube in .geo.json FAILS mobkit/validate_bedrock.py (Usecheck F2)',
+    badGeoCheck.status !== 0 && /degenerate cube size/i.test(`${badGeoCheck.stdout}\n${badGeoCheck.stderr}`),
+    badGeoCheck.stdout,
+  );
+
+  const badAddonPath = path.join(tmpDir, 'zero_cube.mcaddon');
+  execFileSync('python3', [
+    path.join(root, 'mobkit', 'make_addon.py'),
+    '--id', 'ai_scarab',
+    '--name', 'Zero Cube Scarab',
+    '--geo', badGeoPath,
+    '--texture', pngPath,
+    '--animation', animPath,
+    '--out', badAddonPath,
+  ], { stdio: 'pipe' });
+  const badAddonCheck = spawnSync('python3', [path.join(root, 'mobkit', 'check_addon.py'), badAddonPath], { encoding: 'utf8' });
+  check(
+    'Negative control: [0,0,0] cube inside .mcaddon FAILS mobkit/check_addon.py (Usecheck F2)',
+    badAddonCheck.status !== 0 && /degenerate cube size/i.test(`${badAddonCheck.stdout}\n${badAddonCheck.stderr}`),
+    badAddonCheck.stdout,
+  );
+
+  // 7. Usecheck F5: flat 1-color 128x64 PNG texture emits non-fatal [WARN] in check_addon.py while passing (exit 0)
+  const makePngChunk = (type, data) => {
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(data.length, 0);
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(zlib.crc32(body) >>> 0, 0);
+    return Buffer.concat([lenBuf, body, crcBuf]);
+  };
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(128, 0);
+  ihdrData.writeUInt32BE(64, 4);
+  ihdrData[8] = 8;
+  ihdrData[9] = 6;
+  const row = Buffer.alloc(1 + 128 * 4, 0);
+  for (let x = 0; x < 128; x++) {
+    row[1 + x * 4] = 0x8a;
+    row[1 + x * 4 + 1] = 0x8a;
+    row[1 + x * 4 + 2] = 0x8a;
+    row[1 + x * 4 + 3] = 0xff;
+  }
+  const rawScanlines = Buffer.concat(Array.from({ length: 64 }, () => row));
+  const flatPng = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    makePngChunk('IHDR', ihdrData),
+    makePngChunk('IDAT', zlib.deflateSync(rawScanlines)),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  const flatPngPath = path.join(tmpDir, 'flat_128x64.png');
+  const flatAddonPath = path.join(tmpDir, 'flat_skin.mcaddon');
+  fs.writeFileSync(flatPngPath, flatPng);
+  execFileSync('python3', [
+    path.join(root, 'mobkit', 'make_addon.py'),
+    '--id', 'ai_scarab',
+    '--name', 'Flat Scarab',
+    '--geo', geoPath,
+    '--texture', flatPngPath,
+    '--animation', animPath,
+    '--out', flatAddonPath,
+  ], { stdio: 'pipe' });
+  const flatAddonCheck = spawnSync('python3', [path.join(root, 'mobkit', 'check_addon.py'), flatAddonPath], { encoding: 'utf8' });
+  check(
+    'Flat 1-color 128x64 PNG passes check_addon.py with non-fatal [WARN] paint_faces hint (Usecheck F5)',
+    flatAddonCheck.status === 0 && /\[WARN\].*1 distinct.*paint_faces/i.test(flatAddonCheck.stdout || ''),
+    flatAddonCheck.stdout,
+  );
 } catch (err) {
   console.error('HEADLESS AI TEST ERROR:', err);
   failures++;

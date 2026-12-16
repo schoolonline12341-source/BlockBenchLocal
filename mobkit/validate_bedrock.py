@@ -4,17 +4,32 @@ Zero-dependency Offline Schema & Invariant Validator for Minecraft Bedrock
 1.12.0 Geometry (.geo.json) and 1.8.0 Animations (.animation.json) (Guide Section 21.3).
 """
 import json
+import math
 import re
 import sys
 from typing import Any, Dict, List, Tuple
 
+VALID_FACES = {"north", "south", "east", "west", "up", "down"}
+
+
+def is_finite_num(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def is_num_vec2(val: Any) -> bool:
+    return isinstance(val, list) and len(val) == 2 and all(is_finite_num(x) for x in val)
+
 
 def is_num_vec3(val: Any) -> bool:
-    return isinstance(val, list) and len(val) == 3 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in val)
+    return isinstance(val, list) and len(val) == 3 and all(is_finite_num(x) for x in val)
 
 
 def is_molang_or_num_vec3(val: Any) -> bool:
-    return isinstance(val, list) and len(val) == 3 and all(isinstance(x, (int, float, str)) and not isinstance(x, bool) for x in val)
+    return (
+        isinstance(val, list)
+        and len(val) == 3
+        and all((isinstance(x, str) and bool(x.strip())) or is_finite_num(x) for x in val)
+    )
 
 
 def validate_geometry_doc(doc: Dict[str, Any]) -> List[str]:
@@ -41,7 +56,11 @@ def validate_geometry_doc(doc: Dict[str, Any]) -> List[str]:
             continue
 
         bone_names = set()
+        parent_map: Dict[str, str] = {}
         for bi, bone in enumerate(bones):
+            if not isinstance(bone, dict):
+                errs.append(f"geometry[{gi}].bones[{bi}]: bone entry must be an object")
+                continue
             bname = bone.get("name")
             if not bname or not isinstance(bname, str):
                 errs.append(f"geometry[{gi}].bones[{bi}]: missing bone name")
@@ -49,24 +68,68 @@ def validate_geometry_doc(doc: Dict[str, Any]) -> List[str]:
             if bname in bone_names:
                 errs.append(f"geometry[{gi}]: duplicate bone name '{bname}'")
             bone_names.add(bname)
+            if isinstance(bone.get("parent"), str) and bone["parent"]:
+                parent_map[bname] = bone["parent"]
             if not is_num_vec3(bone.get("pivot")):
                 errs.append(f"bone '{bname}': 'pivot' must be [x, y, z]")
             if "rotation" in bone and not is_num_vec3(bone["rotation"]):
                 errs.append(f"bone '{bname}': 'rotation' must be [x, y, z]")
-            for ci, cube in enumerate(bone.get("cubes", [])):
-                if not is_num_vec3(cube.get("origin")) or not is_num_vec3(cube.get("size")):
-                    errs.append(f"bone '{bname}'.cubes[{ci}]: origin and size must be [x, y, z]")
+            cubes = bone.get("cubes", [])
+            if not isinstance(cubes, list):
+                errs.append(f"bone '{bname}': 'cubes' must be a list")
+                continue
+            for ci, cube in enumerate(cubes):
+                if not isinstance(cube, dict):
+                    errs.append(f"bone '{bname}'.cubes[{ci}]: cube must be an object")
+                    continue
+                origin = cube.get("origin")
+                size = cube.get("size")
+                if not is_num_vec3(origin):
+                    errs.append(f"bone '{bname}'.cubes[{ci}]: 'origin' must be finite [x, y, z]")
+                if not is_num_vec3(size):
+                    errs.append(f"bone '{bname}'.cubes[{ci}]: 'size' must be finite [x, y, z]")
+                elif any(float(s) <= 0.0 for s in size):
+                    errs.append(
+                        f"bone '{bname}'.cubes[{ci}]: degenerate cube size {size} (all dimensions must be > 0)"
+                    )
+                if "pivot" in cube and not is_num_vec3(cube["pivot"]):
+                    errs.append(f"bone '{bname}'.cubes[{ci}]: 'pivot' must be finite [x, y, z]")
+                if "rotation" in cube and not is_num_vec3(cube["rotation"]):
+                    errs.append(f"bone '{bname}'.cubes[{ci}]: 'rotation' must be finite [x, y, z]")
+                if "inflate" in cube and not is_finite_num(cube["inflate"]):
+                    errs.append(f"bone '{bname}'.cubes[{ci}]: 'inflate' must be a finite number")
+
                 uv = cube.get("uv")
                 if isinstance(uv, list):
-                    if len(uv) != 2 or not all(isinstance(v, (int, float)) for v in uv):
-                        errs.append(f"bone '{bname}'.cubes[{ci}]: box uv must be [u, v]")
-                elif not isinstance(uv, dict):
+                    if not is_num_vec2(uv):
+                        errs.append(f"bone '{bname}'.cubes[{ci}]: box uv must be finite [u, v]")
+                elif isinstance(uv, dict):
+                    if not uv:
+                        errs.append(f"bone '{bname}'.cubes[{ci}]: per-face uv object is empty")
+                    for fname, fval in uv.items():
+                        if fname not in VALID_FACES:
+                            errs.append(f"bone '{bname}'.cubes[{ci}]: unknown uv face '{fname}'")
+                        elif not isinstance(fval, dict) or not is_num_vec2(fval.get("uv")):
+                            errs.append(f"bone '{bname}'.cubes[{ci}].uv.{fname}: missing finite [u, v]")
+                        elif "uv_size" in fval and not is_num_vec2(fval["uv_size"]):
+                            errs.append(f"bone '{bname}'.cubes[{ci}].uv.{fname}: invalid uv_size")
+                else:
                     errs.append(f"bone '{bname}'.cubes[{ci}]: uv must be [u, v] or per-face object")
 
-        for bone in bones:
-            parent = bone.get("parent")
-            if parent and parent not in bone_names:
-                errs.append(f"bone '{bone.get('name')}': parent '{parent}' does not exist in geometry")
+        for bname, parent in parent_map.items():
+            if parent not in bone_names:
+                errs.append(f"bone '{bname}': parent '{parent}' does not exist in geometry")
+                continue
+            seen = {bname}
+            cur = parent
+            while cur in parent_map:
+                if cur in seen:
+                    errs.append(f"bone '{bname}': cyclic parent chain involving '{cur}'")
+                    break
+                seen.add(cur)
+                cur = parent_map[cur]
+            if cur == bname:
+                errs.append(f"bone '{bname}': cyclic parent chain involving '{bname}'")
     return errs
 
 

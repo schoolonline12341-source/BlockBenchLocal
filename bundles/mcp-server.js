@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! BlockBenchLocal 1.11.1-local.2 — Standalone Stdio MCP Server + Pure-Headless Engine
+/*! BlockBenchLocal 1.11.1-local.3 — Standalone Stdio MCP Server + Pure-Headless Engine
  * Base MCP Copyright (C) 2026 Renas Demirbas (GPL-3.0-or-later)
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Bundled third-party packages and their licenses: THIRD_PARTY_LICENSES.txt
@@ -24903,7 +24903,9 @@ async function executeHeadlessCommand(command, params = {}) {
 }
 
 // server/src/bridge.ts
-var PORT = Number(process.env.BB_BRIDGE_PORT || 8188);
+function getBridgePort() {
+  return Number(process.env.BB_BRIDGE_PORT || 8188);
+}
 var DEFAULT_TIMEOUT_MS = 3e4;
 var mode = "starting";
 var plugins = [];
@@ -25032,10 +25034,11 @@ function handleHubSocket(socket) {
   });
 }
 function startHub() {
+  const port = getBridgePort();
   return new Promise((resolve) => {
     const wss = new import_websocket_server.default({
       host: "127.0.0.1",
-      port: PORT,
+      port,
       maxPayload: 64 * 1024 * 1024,
       verifyClient: ({ origin }) => {
         if (isAllowedOrigin(origin)) return true;
@@ -25045,7 +25048,7 @@ function startHub() {
     });
     wss.on("listening", () => {
       mode = "hub";
-      console.error(`[bridge] hub: WebSocket server listening on ws://127.0.0.1:${PORT}`);
+      console.error(`[bridge] hub: WebSocket server listening on ws://127.0.0.1:${port}`);
       resolve(true);
     });
     wss.on("error", (err) => {
@@ -25060,8 +25063,9 @@ function startHub() {
   });
 }
 function startClient() {
+  const port = getBridgePort();
   return new Promise((resolve) => {
-    const socket = new import_websocket.default(`ws://127.0.0.1:${PORT}/blockbench`);
+    const socket = new import_websocket.default(`ws://127.0.0.1:${port}/blockbench`);
     let settled = false;
     socket.on("open", () => {
       mode = "client";
@@ -33332,6 +33336,61 @@ var meshSelect = () => external_exports2.union([
     }).optional().describe('Vertices inside a slab (and faces fully inside it), e.g. {axis:"y", min: 10} = the top part')
   })
 ]);
+function strictifyZodType(schema) {
+  const anySchema = schema;
+  if (!anySchema || typeof anySchema !== "object" || anySchema._zod !== void 0) {
+    return schema;
+  }
+  const def = anySchema._def;
+  if (!def || typeof def.typeName !== "string") {
+    return schema;
+  }
+  const preserveDesc = (next) => typeof anySchema.description === "string" && next.description !== anySchema.description ? next.describe(anySchema.description) : next;
+  switch (def.typeName) {
+    case "ZodObject": {
+      const rawShape = typeof def.shape === "function" ? def.shape() : def.shape;
+      const strictShape = {};
+      for (const [k, v] of Object.entries(rawShape)) {
+        strictShape[k] = strictifyZodType(v);
+      }
+      return preserveDesc(external_exports2.object(strictShape).strict());
+    }
+    case "ZodArray":
+      return preserveDesc(new external_exports2.ZodArray({ ...def, type: strictifyZodType(def.type) }));
+    case "ZodOptional":
+      return preserveDesc(strictifyZodType(def.innerType).optional());
+    case "ZodNullable":
+      return preserveDesc(strictifyZodType(def.innerType).nullable());
+    case "ZodDefault":
+      return preserveDesc(new external_exports2.ZodDefault({ ...def, innerType: strictifyZodType(def.innerType) }));
+    case "ZodUnion":
+      return preserveDesc(new external_exports2.ZodUnion({ ...def, options: def.options.map((o) => strictifyZodType(o)) }));
+    case "ZodRecord":
+      return preserveDesc(new external_exports2.ZodRecord({ ...def, valueType: strictifyZodType(def.valueType) }));
+    default:
+      return schema;
+  }
+}
+function strictifyToolInputSchema(inputSchema) {
+  if (inputSchema === void 0 || inputSchema === null) {
+    return external_exports2.object({}).strict();
+  }
+  const anySchema = inputSchema;
+  if (typeof anySchema === "object" && anySchema._zod !== void 0) {
+    return inputSchema;
+  }
+  if (typeof anySchema === "object" && anySchema._def !== void 0) {
+    return strictifyZodType(anySchema);
+  }
+  if (typeof anySchema === "object") {
+    const strictShape = {};
+    for (const [k, v] of Object.entries(anySchema)) {
+      strictShape[k] = strictifyZodType(v);
+    }
+    return external_exports2.object(strictShape).strict();
+  }
+  return inputSchema;
+}
 function registerGroup(server2, name, opts) {
   const shape = {};
   const lines = [];
@@ -33359,7 +33418,7 @@ ${lines.join("\n")}`,
     annotations: opts.annotations
   }, async ({ action, ...params }) => {
     const a = opts.actions[action];
-    const parsed = external_exports2.object({ ...a.inputSchema, ...a.sharedParams }).strict().safeParse(params);
+    const parsed = strictifyToolInputSchema({ ...a.inputSchema, ...a.sharedParams }).safeParse(params);
     if (!parsed.success) {
       const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "params"}: ${i.message}`).join("; ");
       return errorResult(new Error(`${name} action "${action}": ${issues}`));
@@ -33376,7 +33435,7 @@ function registerProjectTools(server2) {
     inputSchema: {},
     annotations: readOnly
   }, async () => {
-    if (!isConnected() && !headlessEnabled) {
+    if (!isConnected() && !headlessEnabled && !pureHeadlessEnabled) {
       return toToolResult({
         connected: false,
         help: 'Blockbench is not connected. Start Blockbench and make sure the "Blockbench MCP Bridge" plugin is installed and enabled (File > Plugins). It auto-connects within ~3 seconds.'
@@ -33384,7 +33443,11 @@ function registerProjectTools(server2) {
     }
     try {
       const result = await call("get_status", {});
-      return toToolResult({ ...result, ...getPluginInfo(), headless: headlessEnabled || void 0 });
+      return toToolResult({
+        ...result,
+        ...getPluginInfo(),
+        headless: headlessEnabled || pureHeadlessEnabled || void 0
+      });
     } catch (err) {
       return errorResult(err);
     }
@@ -35048,7 +35111,7 @@ function registerTools(server2) {
 }
 
 // server/src/server-factory.ts
-var SERVER_VERSION = "1.11.1-local.2";
+var SERVER_VERSION = "1.11.1-local.3";
 var SERVER_INSTRUCTIONS = [
   "Blockbench modeling conventions (Minecraft-style):",
   "- Units: 1 unit = 1/16 block (a standard block is 16x16x16). Y is up; the ground plane is y=0.",
@@ -35075,6 +35138,20 @@ function createBlockbenchMcpServer() {
   }, {
     instructions: SERVER_INSTRUCTIONS
   });
+  const anyServer = server2;
+  if (typeof anyServer.validateToolInput === "function") {
+    const origValidateToolInput = anyServer.validateToolInput.bind(server2);
+    anyServer.validateToolInput = (tool, args, toolName) => origValidateToolInput(tool, args ?? {}, toolName);
+  }
+  const origRegisterTool = server2.registerTool.bind(server2);
+  server2.registerTool = (name, config2, cb) => origRegisterTool(
+    name,
+    {
+      ...config2,
+      inputSchema: strictifyToolInputSchema(config2?.inputSchema)
+    },
+    cb
+  );
   registerTools(server2);
   const unsubscribe = onExternalTools((tools) => syncExternalTools(server2, tools));
   return { server: server2, dispose: unsubscribe };
