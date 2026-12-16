@@ -93,12 +93,11 @@ impl BbModel {
             .and_then(Json::as_bool)
             .unwrap_or(true);
 
-        let model_identifier = root
+        let raw_ident = root
             .get("model_identifier")
             .and_then(Json::as_str)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("geometry.{}", sanitize_id(&name)));
+            .unwrap_or("");
+        let model_identifier = normalize_geo_identifier(raw_ident, &name);
 
         let res = root.get("resolution");
         let tex_width = res
@@ -519,4 +518,54 @@ pub fn sanitize_id(input: &str) -> String {
     } else {
         out
     }
+}
+
+pub fn normalize_geo_identifier(raw: &str, fallback_name: &str) -> String {
+    let trimmed = raw.trim();
+    let body = trimmed
+        .strip_prefix("geometry.")
+        .or_else(|| trimmed.strip_prefix("Geometry."))
+        .unwrap_or(trimmed);
+    let segments: Vec<String> = body
+        .split('.')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(sanitize_id)
+        .collect();
+    if segments.is_empty() {
+        format!("geometry.{}", sanitize_id(fallback_name))
+    } else {
+        format!("geometry.{}", segments.join("."))
+    }
+}
+
+pub fn normalize_anim_identifier(raw: &str, model_name: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("animation.")
+        .or_else(|| trimmed.strip_prefix("Animation."))
+    {
+        let segments: Vec<String> = rest
+            .split('.')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sanitize_id)
+            .collect();
+        if !segments.is_empty() {
+            return format!("animation.{}", segments.join("."));
+        }
+    }
+    let proj = sanitize_id(model_name);
+    let clip_segments: Vec<String> = trimmed
+        .split('.')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(sanitize_id)
+        .collect();
+    let clip = if clip_segments.is_empty() {
+        "idle".to_string()
+    } else {
+        clip_segments.join(".")
+    };
+    format!("animation.{proj}.{clip}")
 }

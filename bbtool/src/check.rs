@@ -384,11 +384,11 @@ pub fn check_geo_doc(doc: &Json, report: &mut CheckReport) {
             .and_then(|d| d.get("identifier"))
             .and_then(Json::as_str)
             .unwrap_or("");
-        if id.starts_with("geometry.") {
+        if is_valid_geo_identifier(id) {
             report.checks_passed += 1;
         } else {
             report.errors.push(format!(
-                "geometry identifier {id:?} must start with 'geometry.'"
+                "geometry identifier {id:?} must match 'geometry.<slug>'"
             ));
         }
 
@@ -559,6 +559,16 @@ fn validate_and_record_uuid(
     }
     report.checks_passed += 1;
     Some(u.to_string())
+}
+
+pub fn is_valid_geo_identifier(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("geometry.") else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+        })
 }
 
 pub fn is_valid_uuid(s: &str) -> bool {

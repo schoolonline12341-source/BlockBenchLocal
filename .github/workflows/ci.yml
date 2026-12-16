@@ -37,7 +37,7 @@ jobs:
         run: npm test
 
   rust-bbtool:
-    name: Rust Headless Model Doctor (bbtool)
+    name: Rust Headless Model Doctor (bbtool + MSRV 1.75)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,11 +45,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust MSRV (1.75.0)
+        uses: dtolnay/rust-toolchain@1.75.0
+
+      - name: Install Stable Rust toolchain (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
-      - name: Format, Clippy (-D warnings), Unit Tests, Release Build & CLI E2E
+      - name: Format, Clippy (-D warnings), MSRV 1.75 Check, Unit Tests & CLI E2E
         env:
           CARGO_TERM_COLOR: never
         run: |
@@ -72,29 +76,42 @@ jobs:
             fi
           }
 
-          run_check "rustfmt" cargo fmt --all -- --check
-          run_check "clippy" cargo clippy --all-targets --offline -- -D warnings
-          run_check "cargo-test" cargo test --offline
-          run_check "cargo-build" cargo build --release --offline
+          run_check "rustfmt" cargo +stable fmt --all -- --check
+          run_check "clippy" cargo +stable clippy --all-targets --offline -- -D warnings
+          run_check "msrv-1.75" cargo +1.75.0 test --offline
+          run_check "cargo-test" cargo +stable test --offline
+          run_check "cargo-build" cargo +stable build --release --offline
 
           if [ -x ./target/release/bbtool ]; then
             run_check "bbtool-e2e" bash -ec '
               BIN="./target/release/bbtool"
-              for m in ../output/mobs/*.bbmodel ../examples/*.bbmodel; do
-                echo "Validating $m"
-                "$BIN" validate "$m" --json >/dev/null
-              done
               mkdir -p /tmp/bbtool-ci
-              "$BIN" geo ../output/mobs/frost_golem.bbmodel -o /tmp/bbtool-ci
-              python3 ../mobkit/validate_bedrock.py \
-                /tmp/bbtool-ci/frost_golem.geo.json \
-                /tmp/bbtool-ci/frost_golem.animation.json
-              "$BIN" pack ../output/mobs/frost_golem.bbmodel \
-                --id ci_golem \
-                --name "CI Frost Golem" \
-                -o /tmp/bbtool-ci/ci_golem.mcaddon
-              "$BIN" check /tmp/bbtool-ci/ci_golem.mcaddon
-              python3 ../mobkit/check_addon.py /tmp/bbtool-ci/ci_golem.mcaddon
+
+              # Validate, compile (geo), and cross-check ALL 9 .bbmodel files
+              # (including Blockbench 5.x examples with bare model_identifier & bare animation names!)
+              for m in ../output/mobs/*.bbmodel ../examples/*.bbmodel; do
+                stem="$(basename "$m" .bbmodel)"
+                sub="/tmp/bbtool-ci/${stem}"
+                echo "=== E2E: $m -> $sub ==="
+                "$BIN" validate "$m" --json >/dev/null
+                "$BIN" geo "$m" -o "$sub"
+                "$BIN" check "${sub}/${stem}.geo.json"
+                python3 ../mobkit/validate_bedrock.py "${sub}/${stem}.geo.json"
+                if [ -f "${sub}/${stem}.animation.json" ]; then
+                  "$BIN" check "${sub}/${stem}.animation.json"
+                  python3 ../mobkit/validate_bedrock.py "${sub}/${stem}.animation.json"
+                fi
+              done
+
+              # Package both a mobkit model AND bare-identifier forest_fox.bbmodel into .mcaddon
+              for pair in "../output/mobs/frost_golem.bbmodel:ci_golem:CI Frost Golem" "../examples/forest_fox.bbmodel:forest_fox:Forest Fox"; do
+                IFS=":" read -r src id name <<< "$pair"
+                out_addon="/tmp/bbtool-ci/${id}.mcaddon"
+                "$BIN" pack "$src" --id "$id" --name "$name" --seed ci-v1 -o "$out_addon"
+                "$BIN" check "$out_addon"
+                python3 ../mobkit/check_addon.py "$out_addon"
+              done
+
               for a in ../output/addons/*.mcaddon; do
                 "$BIN" check "$a"
               done

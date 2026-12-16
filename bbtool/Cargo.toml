@@ -2,6 +2,7 @@
 name = "bbtool"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.75"
 description = "Zero-dependency headless Blockbench & Minecraft Bedrock model doctor (validate, geo, pack, check)"
 license = "GPL-3.0-or-later"
 

@@ -237,6 +237,10 @@ async function handleMcpHttpRequest(req: http.IncomingMessage, res: http.ServerR
     return;
   }
 
+  if ((req.method === 'POST' || req.method === 'DELETE') && !isAllowedSameOriginPost(req)) {
+    sendJson(res, 403, { error: 'Forbidden cross-origin request to /mcp' });
+    return;
+  }
   if (!checkBearerAuth(req)) {
     sendJson(res, 401, { error: 'Unauthorized: valid Authorization: Bearer <MCP_AUTH_TOKEN> required.' });
     return;

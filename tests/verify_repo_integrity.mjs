@@ -91,10 +91,14 @@ for (const [key, expectedBytes] of Object.entries(expectedSizes)) {
   check(`Lockfile artifact ${key} has exact size_bytes (${expectedBytes}) & SHA-256`, ok, JSON.stringify(art));
 }
 
-// 7. Rust bbtool crate structure check
+// 7. Rust bbtool crate structure & MSRV check (Recheck #3)
 for (const rsFile of ['bbtool/Cargo.toml', 'bbtool/Cargo.lock', 'bbtool/src/main.rs', 'bbtool/src/validate.rs', 'bbtool/src/geo.rs', 'bbtool/src/pack.rs', 'bbtool/src/check.rs', 'bbtool/src/zip_archive.rs']) {
   check(`Rust bbtool source present: ${rsFile}`, fs.existsSync(path.join(root, rsFile)));
 }
+const cargoToml = fs.readFileSync(path.join(root, 'bbtool', 'Cargo.toml'), 'utf8');
+check('bbtool/Cargo.toml declares rust-version MSRV (Recheck #3)', /rust-version\s*=\s*"1\.(7[5-9]|8[0-5])"/.test(cargoToml), cargoToml);
+const base64Rs = fs.readFileSync(path.join(root, 'bbtool', 'src', 'base64.rs'), 'utf8');
+check('bbtool/src/base64.rs uses chunks_exact(4) instead of post-1.88 as_chunks (Recheck #3)', !base64Rs.includes('.as_chunks'), base64Rs);
 
 console.log(failures ? `\n${failures} repo integrity check(s) FAILED` : '\nALL REPO INTEGRITY & AUDIT GUARD CHECKS PASSED');
 process.exit(failures ? 1 : 0);

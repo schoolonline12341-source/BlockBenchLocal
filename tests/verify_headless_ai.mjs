@@ -1,5 +1,7 @@
 // End-to-end verification of autonomous zero-GUI AI usage via `scripts/call-tool.mjs`
 // and `server/src/headless-engine.ts`, followed by Bedrock schema & `.mcaddon` validation.
+// Specifically exercises DEFAULT / BARE identifiers (`name: "idle"`, omitted `model_identifier`,
+// and Blockbench 5.x `.bbmodel` files with bare `model_identifier` & bare animation names).
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -37,15 +39,15 @@ try {
   const listRes = runCli(['--list']);
   check(`call-tool.mjs --list returns 75 tools (${listRes.count})`, listRes.count === 75);
 
-  // 2. Step-by-step persistent CLI session across separate process invocations!
+  // 2. Step-by-step persistent CLI session using BARE/DEFAULT identifiers (Recheck #1 & #2)
   const created = runCli(['create_project', JSON.stringify({
     name: 'ai_scarab',
     format: 'bedrock',
-    model_identifier: 'geometry.ai_scarab',
+    model_identifier: 'ai_scarab', // Bare identifier without 'geometry.' prefix!
     texture_width: 64,
     texture_height: 64,
   })]);
-  check('Headless CLI create_project succeeds', created.created === true && created.name === 'ai_scarab');
+  check('Headless CLI create_project normalizes bare model_identifier', created.created === true && created.name === 'ai_scarab');
 
   const groups = runCli(['add_groups', JSON.stringify({
     groups: [
@@ -80,22 +82,45 @@ try {
   const extractedPng = path.join(imgDir, 'get_texture_0.png');
   check('Headless CLI --images extracts valid RGBA PNG file', fs.existsSync(extractedPng) && fs.statSync(extractedPng).size > 60);
 
-  runCli(['create_animation', JSON.stringify({ name: 'animation.ai_scarab.idle', length: 1.5, loop: 'loop' })]);
+  // Bare animation name ("idle") + Molang expression + pre-prefixed animation ("animation.ai_scarab.walk")
+  const idleCreated = runCli(['create_animation', JSON.stringify({ name: 'idle', length: 1.5, loop: 'loop' })]);
+  check(
+    'Headless CLI create_animation("idle") maps to animation.ai_scarab.idle (Recheck #1)',
+    idleCreated.bedrock_name === 'animation.ai_scarab.idle',
+    JSON.stringify(idleCreated),
+  );
+
   const kfs = runCli(['set_keyframes', JSON.stringify({
-    animation: 'animation.ai_scarab.idle',
+    animation: 'idle', // Lookup by bare name
     bones: [
       {
         bone: 'head',
         channel: 'rotation',
         keyframes: [
-          { time: 0.0, values: [0, -6, 0] },
+          { time: 0.0, values: [0, -6, 'math.sin(query.anim_time*180)*2'] },
           { time: 0.75, values: [0, 6, 0] },
           { time: 1.5, values: [0, -6, 0] },
         ],
       },
     ],
   })]);
-  check('Headless CLI set_keyframes authors animation channel', kfs.total_keyframes === 3);
+  check('Headless CLI set_keyframes authors bare animation + Molang channel', kfs.total_keyframes === 3);
+
+  runCli(['create_animation', JSON.stringify({ name: 'animation.ai_scarab.walk', length: 1.0, loop: 'loop' })]);
+  runCli(['set_keyframes', JSON.stringify({
+    animation: 'animation.ai_scarab.walk',
+    bones: [
+      {
+        bone: 'body',
+        channel: 'position',
+        keyframes: [
+          { time: 0.0, values: [0, 0, 0] },
+          { time: 0.5, values: [0, 0.5, 0] },
+          { time: 1.0, values: [0, 0, 0] },
+        ],
+      },
+    ],
+  })]);
 
   const val = runCli(['validate_model', '{}']);
   check(
@@ -113,7 +138,20 @@ try {
 
   runCli(['project_file', JSON.stringify({ action: 'save', path: bbPath })]);
   runCli(['project_file', JSON.stringify({ action: 'export', format: 'bedrock_geo', path: geoPath })]);
-  runCli(['project_file', JSON.stringify({ action: 'export_animations', path: animPath })]);
+  const animExport = runCli(['project_file', JSON.stringify({ action: 'export_animations', path: animPath })]);
+
+  const exportedAnimDoc = JSON.parse(fs.readFileSync(animPath, 'utf8'));
+  check(
+    'Exported .animation.json namespaces bare "idle" -> "animation.ai_scarab.idle" (Recheck #1)',
+    Boolean(exportedAnimDoc.animations?.['animation.ai_scarab.idle']) && !exportedAnimDoc.animations?.idle,
+    JSON.stringify(animExport),
+  );
+
+  const exportedGeoDoc = JSON.parse(fs.readFileSync(geoPath, 'utf8'));
+  check(
+    'Exported .geo.json namespaces bare "ai_scarab" -> "geometry.ai_scarab"',
+    exportedGeoDoc['minecraft:geometry']?.[0]?.description?.identifier === 'geometry.ai_scarab',
+  );
 
   check('Headless CLI exported .bbmodel, .geo.json, .png, and .animation.json',
     fs.existsSync(bbPath) && fs.existsSync(geoPath) && fs.existsSync(pngPath) && fs.existsSync(animPath));
@@ -132,6 +170,20 @@ try {
   ], { stdio: 'pipe' });
   execFileSync('python3', [path.join(root, 'mobkit', 'check_addon.py'), addonPath], { stdio: 'pipe' });
   check('Headless CLI model packages into valid .mcaddon passing check_addon.py', true);
+
+  // 4. Open real Blockbench 5.x examples (`forest_fox.bbmodel` bare model_identifier + `sentinel_drone.bbmodel` bare anim)
+  for (const exName of ['forest_fox', 'sentinel_drone']) {
+    runCli(['project_file', JSON.stringify({
+      action: 'open',
+      path: path.join(root, 'examples', `${exName}.bbmodel`),
+    })]);
+    const exGeo = path.join(tmpDir, `${exName}.geo.json`);
+    const exAnim = path.join(tmpDir, `${exName}.animation.json`);
+    runCli(['project_file', JSON.stringify({ action: 'export', format: 'bedrock_geo', path: exGeo })]);
+    runCli(['project_file', JSON.stringify({ action: 'export_animations', path: exAnim })]);
+    execFileSync('python3', [path.join(root, 'mobkit', 'validate_bedrock.py'), exGeo, exAnim], { stdio: 'pipe' });
+    check(`Headless open+export of examples/${exName}.bbmodel passes validate_bedrock.py`, true);
+  }
 } catch (err) {
   console.error('HEADLESS AI TEST ERROR:', err);
   failures++;
