@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { forward } from '../respond';
-import { vec3, vec2, readOnly, mutating, facesSchema, registerGroup } from './shared';
+import { vec3, vec2, readOnly, mutating, facesSchema, registerGroup, registerStrictTool } from './shared';
 
 export function registerUvTools(server: McpServer) {
   registerGroup(server, 'uv', {
@@ -48,7 +48,7 @@ export function registerUvTools(server: McpServer) {
     },
   });
 
-  server.registerTool('unwrap_mesh', {
+  registerStrictTool(server, 'unwrap_mesh', {
     title: 'Unwrap meshes into UV islands',
     description: 'UV-unwrap cubes and meshes onto a NEW packed texture, the way a low-poly character is prepared for hand painting. Unlike generate_texture_template, connected mesh faces are joined into islands (a limb becomes one strip instead of dozens of loose faces), so painting runs continuously across them.\n- seams: cut ("divide") or force-join ("join") specific mesh edges before unwrapping — e.g. cut a sleeve along its inner side. "auto" clears a seam.\n- seam_angle / island_angle: faces only join across edges flatter than seam_angle, and an island stops growing once it bends more than island_angle in total (defaults 36 / 45).\n- density_scale: more or fewer texels for chosen parts, e.g. {"head": 2, "boots": 0.5} — give the face and torso extra detail.\n- keep_paint (default true): texels already painted on the old UVs are copied to the new layout face by face, so you can re-unwrap after modeling changes without losing paint.\nReports texel density (texture px per model unit) min/median/max. Then paint with paint_texture/paint_faces targets or bake_texture.',
     inputSchema: {
@@ -72,7 +72,7 @@ export function registerUvTools(server: McpServer) {
     annotations: mutating,
   }, forward('unwrap_mesh'));
 
-  server.registerTool('bake_texture', {
+  registerStrictTool(server, 'bake_texture', {
     title: 'Bake hand-painted shading into the texture',
     description: 'Paint lighting into the texture the way hand-painted low-poly / PS1 characters are shaded — no runtime lights needed. Works on cubes and meshes (any UV layout). Each pass contributes SHADE STEPS per texel; the sum is snapped to whole steps of a hue-shifting pixel-art ramp built from each texel\'s own flat colour (shadows darker + cooler + a bit more saturated, highlights lighter + warmer), so the result reads as deliberate pixel-art bands, not airbrush.\nPasses (default light + ao + edges):\n- light {direction: [x,y,z] TOWARD the light (default [0.5,1,-0.7]: above, front-left), shadow: steps at the dark side (1.5), highlight: steps facing the light (1), wrap 0-1 (0.3), midpoint 0-1 (0.5) where shading turns from shadow to highlight, full 0-1 (0.85) where the highlight is complete} — per-face normals give the faceted low-poly look.\n- ao {distance units (6), samples (24), strength: steps of darkening in a 90° corner (1.5)} — ray-traced ambient occlusion against the WHOLE model: armpits, under the hat brim, between fingers, where the coat meets the trousers.\n- edges {width px (1), highlight (1) on convex edges, cavity (1) on concave creases, boundary (1) on open edges like a cape hem, angle (25° — flatter edges are ignored)} — the light rim on edges and dark crease lines.\n- gradient {bottom (-1), top (0), range?: [y0, y1]} — darker toward the feet.\n- noise {amount (0.3), scale px (1), seed} — painterly grain that breaks up bands.\nWORKFLOW: paint flat base colours (paint_faces / paint_texture), then bake into a separate "layer" (e.g. "shading"): shading is then read from the bottom layer\'s flat colours, so you can tweak and re-bake without compounding. Without "layer" it overwrites the base image.',
     inputSchema: {
@@ -103,7 +103,7 @@ export function registerUvTools(server: McpServer) {
     annotations: mutating,
   }, forward('bake_texture'));
 
-  server.registerTool('blend_seams', {
+  registerStrictTool(server, 'blend_seams', {
     title: 'Blend texture seams (soft edges between faces)',
     description: 'Soften the hard colour breaks where faces meet — across UV seams on meshes, around cube edges and where separate parts touch. The world-space counterpart of Blockbench 5.2\'s screen-space brush: each texel within "width" texels of a face edge is averaged with the texels next to it IN 3D, including those of the neighbouring face, so both sides meet at a shared colour and fade back to their own colour further in. Faces meeting at more than "max_angle" (default 100°, so cube corners blend) are left alone. Use after painting flat colours or projecting a reference, before bake_texture.',
     inputSchema: {
@@ -119,7 +119,7 @@ export function registerUvTools(server: McpServer) {
     annotations: mutating,
   }, forward('blend_seams'));
 
-  server.registerTool('palette', {
+  registerStrictTool(server, 'palette', {
     title: 'Colour ramps & palette lock',
     description: 'Colour discipline for pixel-art textures.\n- ramp {colors: ["#base", ...], shadows (2), highlights (2), ramp?}: build a hue-shifting ramp per base colour (shadows darker + cooler + slightly more saturated, highlights lighter + warmer + less saturated). Returns the hexes and a swatch image — pick flat colours and accents from these so the whole character shares one coherent palette.\n- extract {texture, max_colors?}: unique colour count, most used colours, and a reduced palette.\n- quantize {texture, palette, layer?, dither?}: snap every pixel to a palette — "auto" (median cut to max_colors, default 24), "ramps" (ramps from "colors"), a built-in (pico8, sweetie16, endesga32, db32, aap64, resurrect64, apollo) or an array of hexes. Run it last to clean up stray colours from painting/baking/projection. With texture layers it works on the given (or active) layer.',
     inputSchema: {
@@ -153,7 +153,7 @@ export function registerUvTools(server: McpServer) {
     resolution: z.number().optional().describe('Model render size in px'),
   };
 
-  server.registerTool('compare_reference', {
+  registerStrictTool(server, 'compare_reference', {
     title: 'Compare the model to a reference image',
     description: 'Score how well the model\'s SILHOUETTE matches a reference picture from the same angle, and say where it differs. The model is rendered from view/yaw/pitch, fitted to the reference silhouette by height and centred, then compared: IoU (1 = identical, >0.85 close), aspect ratios, and per height band (top → bottom) the model vs reference width and centre shift, with plain advice like "40-50% from top: model is 22% NARROWER (~3 units)". Returns an image: reference | fitted model | overlay (RED = model has too much, BLUE = missing). Use it in a loop: compare → adjust (transform_mesh / update_elements / add_loft) → compare again. Matching the camera angle matters more than anything — try a few yaw values if the reference is a 3/4 view.',
     inputSchema: {
@@ -164,7 +164,7 @@ export function registerUvTools(server: McpServer) {
     annotations: readOnly,
   }, forward('compare_reference'));
 
-  server.registerTool('project_reference', {
+  registerStrictTool(server, 'project_reference', {
     title: 'Project a reference image onto the texture',
     description: 'Paint the reference picture onto the model through the same fitted camera as compare_reference — a fast, faithful starting point for the texture (colours, patterns, buttons, trim in the right places). Only texels that face the camera and are not hidden behind other parts are painted; run it again from other views (back/side) with matching pictures, or paint the rest by hand. Fix proportions first (compare_reference), unwrap first (unwrap_mesh), paint into a "layer" to keep it separate, then palette {action:"quantize"} to snap to a tight palette and bake_texture for lighting.',
     inputSchema: {
@@ -177,7 +177,7 @@ export function registerUvTools(server: McpServer) {
     annotations: mutating,
   }, forward('project_reference'));
 
-  server.registerTool('record_build', {
+  registerStrictTool(server, 'record_build', {
     title: 'Record a build timelapse (GIF)',
     description: 'Record the model being built, part by part, like the turnaround/timelapse GIFs artists post. "start" fixes a camera and scale; from then on every finished edit (each undo step) captures a frame — the model grows in place. "frame" captures one manually, "status" reports, "stop" writes an animated GIF to "path" (fps, hold_last seconds on the final frame) and returns a contact sheet; "cancel" discards. Frames that look identical to the previous one are skipped.',
     inputSchema: {

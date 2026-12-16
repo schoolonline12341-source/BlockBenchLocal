@@ -3,10 +3,10 @@
 import { z } from 'zod';
 import { type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { forward } from '../respond';
-import { vec3, mutating, registerGroup, meshSelect } from './shared';
+import { vec3, mutating, registerGroup, meshSelect, registerStrictTool } from './shared';
 
 export function registerArmatureTools(server: McpServer) {
-  server.registerTool('add_armature', {
+  registerStrictTool(server, 'add_armature', {
     title: 'Add armature (skeleton for skinned meshes)',
     description: 'Build a skeleton for SKINNED meshes ("free" format): an armature holds bones, and meshes inside it bend smoothly with their bones by vertex weights — one continuous body that deforms at the joints, unlike group bones that move whole parts rigidly. Use groups for blocky Minecraft rigs; use an armature for low-poly characters, tails, tentacles and capes made of one mesh.\n\nBones are given by "head" (start) and "tail" (end) points in model units; children are listed after their parent and may use "connected": true so the parent\'s tail follows them. "meshes" moves existing meshes into the armature (they keep their position) and, unless auto_weights is false, skins them right away (see vertex_weights "auto"). Pass "armature" to add bones or meshes to an existing armature.\n\nAfter: capture_screenshot {view_mode: "weighted_bone_colors"} shows which bone owns which vertex; fix joints with vertex_weights; animate bones with set_keyframes (bone = bone name) or add_ik_controllers (target/source = bone names); export with project_file export gltf/glb {armature: true}.',
     inputSchema: {

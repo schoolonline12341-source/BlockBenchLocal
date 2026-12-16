@@ -2,10 +2,10 @@
 import { z } from 'zod';
 import { type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { forward } from '../respond';
-import { vec3, vec2, molangValue, readOnly, mutating, destructive, cameraSchema, anglePresets } from './shared';
+import { vec3, vec2, molangValue, readOnly, mutating, destructive, cameraSchema, anglePresets, registerStrictTool } from './shared';
 
 export function registerAnimationTools(server: McpServer) {
-  server.registerTool('create_animation', {
+  registerStrictTool(server, 'create_animation', {
     title: 'Create animation',
     description: 'Create an animation. Blockbench animates GROUPS (bones): rotation/position/scale channels per bone. Works for rigged models (deep bone hierarchies) and simple group-based models alike — any cube you want to move must be inside a group. After creating, add keyframes with set_keyframes. Bedrock naming convention: "animation.<model>.<action>".',
     inputSchema: {
@@ -22,21 +22,21 @@ export function registerAnimationTools(server: McpServer) {
     annotations: mutating,
   }, forward('create_animation'));
 
-  server.registerTool('list_animations', {
+  registerStrictTool(server, 'list_animations', {
     title: 'List animations',
     description: 'List all animations with lengths and per-bone keyframe counts.',
     inputSchema: {},
     annotations: readOnly,
   }, forward('list_animations'));
 
-  server.registerTool('get_animation', {
+  registerStrictTool(server, 'get_animation', {
     title: 'Get animation details',
     description: 'Full keyframe dump of one animation: every bone, channel, keyframe time/values/interpolation.',
     inputSchema: { id: z.string().optional().describe('Name or uuid (default: selected)') },
     annotations: readOnly,
   }, forward('get_animation'));
 
-  server.registerTool('update_animation', {
+  registerStrictTool(server, 'update_animation', {
     title: 'Update animation properties',
     description: 'Change animation name, loop mode, length, snapping, Molang properties. Setting a SHORTER "length" is honoured — any keyframes left beyond the new end are listed in the result\'s "warning" so you can move them with edit_keyframes or delete them. Raising "snapping" (the FPS grid) makes your intended keyframe times land exactly: 0.3s needs a multiple of 10 fps, not the default 24.',
     inputSchema: {
@@ -52,14 +52,14 @@ export function registerAnimationTools(server: McpServer) {
     annotations: mutating,
   }, forward('update_animation'));
 
-  server.registerTool('delete_animation', {
+  registerStrictTool(server, 'delete_animation', {
     title: 'Delete animation',
     description: 'Delete an animation (undoable).',
     inputSchema: { id: z.string() },
     annotations: destructive,
   }, forward('delete_animation'));
 
-  server.registerTool('set_keyframes', {
+  registerStrictTool(server, 'set_keyframes', {
     title: 'Set keyframes',
     description: 'The main animation tool: batch-create keyframes for multiple bones/channels in one call. Channels: "rotation" (degrees), "position" (units), "scale" (multiplier). "values" is [x,y,z] — numbers or MOLANG strings (e.g. "math.sin(query.anim_time*360)*15" for procedural motion). ROTATION SIGNS (Euler ZYX around the bone pivot): +X swings a hanging limb FORWARD (toward -Z/north, the way entities face), -X backward; +Y yaws CCW from above; +Z rolls the top toward west. Interpolation: linear, catmullrom (smooth), bezier (custom handles), step (instant). Keyframes at an existing time replace it; "replace": true clears the whole channel first.\n\nREST POSE IS ADDITIVE: if the bone was modelled with a non-zero rest rotation, keyframe values are OFFSETS from it, not absolute angles — a bone resting at [0,90,0] keyframed to [0,0,0] still points at 90°. The result reports each targeted bone\'s rest rotation when it is non-zero.\n\nTIMING: times snap to the animation FPS grid ("snapping", default 24), so 0.3s becomes 0.29167s and 1.2s becomes 1.20833s — which can push your last keyframe past the intended length. Every moved time is reported back under "snapped". Pass "snap": false (per call, per bone, or per keyframe) to write exact times instead. Retime or delete existing keyframes with edit_keyframes.\n\nExample walk cycle: leg rotation [{time:0, values:[-30,0,0]}, {time:0.25, values:[30,0,0]}, {time:0.5, values:[-30,0,0]}] with loop:"loop" — then mirror_keyframes copies it to the opposite leg with phase_offset.',
     inputSchema: {
@@ -88,7 +88,7 @@ export function registerAnimationTools(server: McpServer) {
     annotations: mutating,
   }, forward('set_keyframes'));
 
-  server.registerTool('edit_keyframes', {
+  registerStrictTool(server, 'edit_keyframes', {
     title: 'Move / retime / delete keyframes',
     description: 'THE retime and delete tool for keyframes that already exist. Select them by bone, channel and/or time_range, then: move them to an exact time (set_time), shift them (time_offset), stretch or compress the whole clip (time_scale), snap them off the FPS grid ("snap": false — how you fix a keyframe that landed on 1.20833s instead of 1.2s), change interpolation, set or scale values, or delete them (delete: true).\n\nUse "resize_to_content": true to shrink the animation length back down to the last remaining keyframe — without it the length only ever grows. The result reports both the clip length and the content length.',
     inputSchema: {
@@ -111,7 +111,7 @@ export function registerAnimationTools(server: McpServer) {
     annotations: destructive,
   }, forward('edit_keyframes'));
 
-  server.registerTool('mirror_keyframes', {
+  registerStrictTool(server, 'mirror_keyframes', {
     title: 'Mirror keyframes (left↔right bones)',
     description: 'Copy keyframes from one bone to its opposite-side partner with X-symmetry value mirroring (rotation [x,-y,-z], position [-x,y,z], scale unchanged; Molang strings are negated as -(expr)). "phase_offset" shifts the copy in time, wrapping around the animation length — THE walk-cycle tool: author the left leg, then mirror to the right leg with phase_offset = half the cycle. Without "mappings", bones are auto-paired by left/right name tokens (only into empty targets). Bezier handles and step/catmullrom interpolation are preserved.',
     inputSchema: {
@@ -130,7 +130,7 @@ export function registerAnimationTools(server: McpServer) {
     annotations: mutating,
   }, forward('mirror_keyframes'));
 
-  server.registerTool('add_effect_keyframes', {
+  registerStrictTool(server, 'add_effect_keyframes', {
     title: 'Add effect keyframes',
     description: 'Add particle / sound / timeline-script keyframes to an animation (bedrock effect channels).',
     inputSchema: {
@@ -147,7 +147,7 @@ export function registerAnimationTools(server: McpServer) {
     annotations: mutating,
   }, forward('add_effect_keyframes'));
 
-  server.registerTool('apply_animation_preset', {
+  registerStrictTool(server, 'apply_animation_preset', {
     title: 'Apply animation preset',
     description: 'Apply a built-in Blockbench motion preset to a bone: float, flap, swing, strike, scale_in, scale_out, drop_down, impact, shiver, sway, shake, jump, swell, circle, open_door, close_door, look_at_target, rotate_to_camera, flicker, hide. Quick canned motion — inspect with get_animation afterwards.',
     inputSchema: {
@@ -158,7 +158,7 @@ export function registerAnimationTools(server: McpServer) {
     annotations: mutating,
   }, forward('apply_animation_preset'));
 
-  server.registerTool('variable_placeholders', {
+  registerStrictTool(server, 'variable_placeholders', {
     title: 'Molang variable placeholders',
     description: 'Give Molang variables a preview value so animations that read them (variable.attack_time, query.is_sneaking, query.modified_move_speed...) actually move in preview_animation / render_animation instead of evaluating to 0. Edits the Variable Placeholders panel: "add" writes lines of the four kinds Blockbench 5.2\'s Create Variable Placeholder tool knows — value (fixed number/Molang), slider (adjustable number with step/range), toggle (0/1), impulse (briefly 1). "values" then sets sliders/toggles by name. "text" replaces the whole panel. Without params it just reports the current state.',
     inputSchema: {
@@ -177,7 +177,7 @@ export function registerAnimationTools(server: McpServer) {
     annotations: mutating,
   }, forward('variable_placeholders'));
 
-  server.registerTool('preview_animation', {
+  registerStrictTool(server, 'preview_animation', {
     title: 'Preview animation at time',
     description: 'Pose the model at a given animation time and return a screenshot — your main feedback loop while animating.',
     inputSchema: {
@@ -190,7 +190,7 @@ export function registerAnimationTools(server: McpServer) {
     annotations: readOnly,
   }, forward('preview_animation', 60_000));
 
-  server.registerTool('render_animation', {
+  registerStrictTool(server, 'render_animation', {
     title: 'Render animation frames',
     description: 'Render 2-8 frames of an animation as images (chronological). Use to verify motion arcs at a glance.',
     inputSchema: {

@@ -100,5 +100,21 @@ check('bbtool/Cargo.toml declares rust-version MSRV (Recheck #3)', /rust-version
 const base64Rs = fs.readFileSync(path.join(root, 'bbtool', 'src', 'base64.rs'), 'utf8');
 check('bbtool/src/base64.rs uses chunks_exact(4) instead of post-1.88 as_chunks (Recheck #3)', !base64Rs.includes('.as_chunks'), base64Rs);
 
+// 8. Recheck-3 N2 guard: zero McpServer monkey-patching in server-factory.ts & all built-in tools use registerStrictTool/registerGroup
+const serverFactoryTs = fs.readFileSync(path.join(root, 'server', 'src', 'server-factory.ts'), 'utf8');
+check(
+  'server-factory.ts does not monkey-patch McpServer.registerTool or validateToolInput (Recheck-3 N2)',
+  !serverFactoryTs.includes('validateToolInput') && !/\.registerTool\s*=/.test(serverFactoryTs),
+);
+const toolsDir = path.join(root, 'server', 'src', 'tools');
+const directRegisterBypass = fs.readdirSync(toolsDir)
+  .filter((f) => f.endsWith('.ts') && f !== 'shared.ts' && f !== 'external.ts')
+  .filter((f) => fs.readFileSync(path.join(toolsDir, f), 'utf8').includes('server.registerTool('));
+check(
+  'All built-in tool modules register exclusively via registerStrictTool / registerGroup (Recheck-3 N2)',
+  directRegisterBypass.length === 0,
+  directRegisterBypass.join(', '),
+);
+
 console.log(failures ? `\n${failures} repo integrity check(s) FAILED` : '\nALL REPO INTEGRITY & AUDIT GUARD CHECKS PASSED');
 process.exit(failures ? 1 : 0);

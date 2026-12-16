@@ -2,10 +2,10 @@
 import { z } from 'zod';
 import { type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { forward } from '../respond';
-import { vec2, mutating } from './shared';
+import { vec2, mutating, registerStrictTool } from './shared';
 
 export function registerMaterialTools(server: McpServer) {
-  server.registerTool('generate_pbr_map', {
+  registerStrictTool(server, 'generate_pbr_map', {
     title: 'Generate PBR maps (height, normal, MER)',
     description: 'Derive PBR maps from a colour texture — Blockbench 5.2\'s "Generate PBR Map" without the dialog, several maps per call. The colour texture is put into a material (texture group) if it is not in one yet, and each map lands in that material: height and normal get their own textures, metalness / emissive / roughness are channels (R / G / B) of one MER texture, so generating "roughness" leaves the metalness already in it alone. Re-running overwrites the same maps.\n\nEach map reads one value per pixel ("method": brightness, value, saturation, hue, red, green, blue, empty), remaps it from in_range to out_range (0-255), optionally inverted. Start from a preset — built-in: height_from_brightness, normal_from_brightness, normal_soft, roughness_matte, roughness_glossy, metal_from_grey, emissive_brightest — and override any field; presets the user saved in Blockbench work by name too ("list_presets": true lists them all).\n\nFormats with PBR: free, bedrock, java_block (Bedrock texture sets, glTF export). Check the look with capture_screenshot {view_mode: "material"}.',
     inputSchema: {

@@ -116,13 +116,30 @@ export function strictifyZodType<T extends z.ZodTypeAny>(schema: T): T {
 }
 
 /**
+ * Allow MCP `tools/call` requests that omit `"arguments"` (`undefined`) on
+ * zero-arg or all-optional tools to parse against `{}` while still rejecting
+ * any non-object or unrecognized keys via `.strict()`.
+ */
+function withOmittedArgsSupport<T extends z.ZodTypeAny>(schema: T): T {
+  const origSync = schema.safeParse.bind(schema);
+  const origAsync = schema.safeParseAsync.bind(schema);
+  (schema as any).safeParse = (data: unknown, params?: any) => (
+    origSync(data === undefined ? {} : data, params)
+  );
+  (schema as any).safeParseAsync = (data: unknown, params?: any) => (
+    origAsync(data === undefined ? {} : data, params)
+  );
+  return schema;
+}
+
+/**
  * Convert a raw shape `{ key: z.ZodType }` (including `{}` / `undefined` for zero-arg tools)
  * or a `ZodObject` into a strict `ZodObject` that rejects unrecognized keys.
  * External plugin schemas (`z4.object({}).loose()`) pass through unchanged.
  */
 export function strictifyToolInputSchema(inputSchema: unknown): any {
   if (inputSchema === undefined || inputSchema === null) {
-    return z.object({}).strict();
+    return withOmittedArgsSupport(z.object({}).strict());
   }
   const anySchema = inputSchema as any;
   if (typeof anySchema === 'object' && anySchema._zod !== undefined) {
@@ -130,16 +147,42 @@ export function strictifyToolInputSchema(inputSchema: unknown): any {
     return inputSchema;
   }
   if (typeof anySchema === 'object' && anySchema._def !== undefined) {
-    return strictifyZodType(anySchema as z.ZodTypeAny);
+    return withOmittedArgsSupport(strictifyZodType(anySchema as z.ZodTypeAny));
   }
   if (typeof anySchema === 'object') {
     const strictShape: z.ZodRawShape = {};
     for (const [k, v] of Object.entries(anySchema as z.ZodRawShape)) {
       strictShape[k] = strictifyZodType(v);
     }
-    return z.object(strictShape).strict();
+    return withOmittedArgsSupport(z.object(strictShape).strict());
   }
   return inputSchema;
+}
+
+/**
+ * First-class strict tool registration helper (resolves Recheck-3 N2 without
+ * monkey-patching McpServer internals). Passes an explicit `.strict()` ZodObject
+ * directly to the public `server.registerTool(...)` API.
+ */
+export function registerStrictTool(
+  server: McpServer,
+  name: string,
+  config: {
+    title?: string;
+    description?: string;
+    inputSchema?: z.ZodRawShape | z.ZodTypeAny;
+    annotations?: typeof readOnly | typeof mutating | typeof destructive;
+  },
+  cb: (args: any) => Promise<ToolResult>,
+) {
+  return server.registerTool(
+    name,
+    {
+      ...config,
+      inputSchema: strictifyToolInputSchema(config.inputSchema),
+    } as any,
+    cb as any,
+  );
 }
 
 /**
@@ -172,7 +215,7 @@ export function registerGroup(server: McpServer, name: string, opts: {
     if (a.sharedParams) params.push('+ shared params');
     lines.push(`- "${action}": ${a.description}${params.length ? ` Params: ${params.join(', ')}.` : ''}`);
   }
-  server.registerTool(name, {
+  registerStrictTool(server, name, {
     title: opts.title,
     description: `${opts.description} Actions (* = required):\n${lines.join('\n')}`,
     inputSchema: { action: z.enum(Object.keys(opts.actions) as [string, ...string[]]), ...shape },

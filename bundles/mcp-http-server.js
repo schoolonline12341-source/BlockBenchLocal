@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! BlockBenchLocal 1.11.1-local.3 — All-in-One Frozen Blockbench 5.2.2 Studio + Streamable HTTP MCP Server
+/*! BlockBenchLocal 1.11.1-local.4 — All-in-One Frozen Blockbench 5.2.2 Studio + Streamable HTTP MCP Server
  * Base MCP Copyright (C) 2026 Renas Demirbas (GPL-3.0-or-later)
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Bundled third-party packages and their licenses: THIRD_PARTY_LICENSES.txt
@@ -34628,25 +34628,42 @@ function strictifyZodType(schema) {
       return schema;
   }
 }
+function withOmittedArgsSupport(schema) {
+  const origSync = schema.safeParse.bind(schema);
+  const origAsync = schema.safeParseAsync.bind(schema);
+  schema.safeParse = (data, params) => origSync(data === void 0 ? {} : data, params);
+  schema.safeParseAsync = (data, params) => origAsync(data === void 0 ? {} : data, params);
+  return schema;
+}
 function strictifyToolInputSchema(inputSchema) {
   if (inputSchema === void 0 || inputSchema === null) {
-    return external_exports2.object({}).strict();
+    return withOmittedArgsSupport(external_exports2.object({}).strict());
   }
   const anySchema = inputSchema;
   if (typeof anySchema === "object" && anySchema._zod !== void 0) {
     return inputSchema;
   }
   if (typeof anySchema === "object" && anySchema._def !== void 0) {
-    return strictifyZodType(anySchema);
+    return withOmittedArgsSupport(strictifyZodType(anySchema));
   }
   if (typeof anySchema === "object") {
     const strictShape = {};
     for (const [k, v] of Object.entries(anySchema)) {
       strictShape[k] = strictifyZodType(v);
     }
-    return external_exports2.object(strictShape).strict();
+    return withOmittedArgsSupport(external_exports2.object(strictShape).strict());
   }
   return inputSchema;
+}
+function registerStrictTool(server, name, config2, cb) {
+  return server.registerTool(
+    name,
+    {
+      ...config2,
+      inputSchema: strictifyToolInputSchema(config2.inputSchema)
+    },
+    cb
+  );
 }
 function registerGroup(server, name, opts) {
   const shape = {};
@@ -34667,7 +34684,7 @@ function registerGroup(server, name, opts) {
     if (a.sharedParams) params.push("+ shared params");
     lines.push(`- "${action}": ${a.description}${params.length ? ` Params: ${params.join(", ")}.` : ""}`);
   }
-  server.registerTool(name, {
+  registerStrictTool(server, name, {
     title: opts.title,
     description: `${opts.description} Actions (* = required):
 ${lines.join("\n")}`,
@@ -34686,7 +34703,7 @@ ${lines.join("\n")}`,
 
 // server/src/tools/project.ts
 function registerProjectTools(server) {
-  server.registerTool("get_status", {
+  registerStrictTool(server, "get_status", {
     title: "Get Blockbench status",
     description: `Check the connection to Blockbench and get the app version, open project tabs, current project, "features" (which Blockbench 5.2 capabilities this install has: texture layer groups, IK poles, movable reference models, 3D reference images, shade direction override, ...) \u2014 and "paths": the user's home/desktop/temp folders and path separator. Call this first if other tools fail, or whenever you need an absolute path for project_file save/export / render output (get_project_info returns more: last-used folder per file type and recent project paths).`,
     inputSchema: {},
@@ -34709,7 +34726,7 @@ function registerProjectTools(server) {
       return errorResult(err);
     }
   });
-  server.registerTool("blockbench_window", {
+  registerStrictTool(server, "blockbench_window", {
     title: "Show or hide the Blockbench window",
     description: 'Show, hide or check the Blockbench app window (Windows only). Every tool keeps working while it is hidden \u2014 screenshots and renders draw offscreen. With the env var BB_HEADLESS=1 the server also starts Blockbench by itself, hidden, when a tool needs it; use "show" when the user wants to look at the model. Works without a plugin connection. Returns window: visible, hidden or none (Blockbench not running).',
     inputSchema: { action: external_exports2.enum(["status", "show", "hide"]) },
@@ -34721,13 +34738,13 @@ function registerProjectTools(server) {
       return errorResult(err);
     }
   });
-  server.registerTool("list_formats", {
+  registerStrictTool(server, "list_formats", {
     title: "List model formats",
     description: "List all Blockbench model formats with their capability flags (animations, meshes, bone rig, box UV, ...). Use before create_project to pick the right format.",
     inputSchema: {},
     annotations: readOnly
   }, forward("list_formats"));
-  server.registerTool("create_project", {
+  registerStrictTool(server, "create_project", {
     title: "Create project",
     description: 'Create a new Blockbench project. Formats: "bedrock" (Minecraft Bedrock entity with bone animations \u2014 the usual choice for animated models), "bedrock_block" (static Bedrock block), "java_block" (Java block/item with display transforms, 22.5\xB0 rotation steps), "free" (generic: meshes + animations + bounding boxes, most flexible), "modded_entity", "optifine_entity", "skin", and with the Hytale Models plugin installed "hytale_character" / "hytale_prop" (Hytale .blockymodel: a block is 64 / 32 units, models face +Z, cubes and quads only \u2014 list_formats gives the full rules). Groups act as animation bones in bone-rig formats.\n\nSKIN / ENTITY TEMPLATES: format "skin" + "skin_model" builds a ready-made Minecraft model with its texture template to paint \u2014 steve, alex, cushion (new in 5.2), armor_stand, and every mob (cow, fox, wolf_baby, ...). An unknown id returns the full list.',
     inputSchema: {
@@ -34744,13 +34761,13 @@ function registerProjectTools(server) {
     },
     annotations: mutating
   }, forward("create_project"));
-  server.registerTool("get_project_info", {
+  registerStrictTool(server, "get_project_info", {
     title: "Get project info",
     description: `Full orientation snapshot of the current project: format capabilities, texture size, element/bone/texture/animation inventory, open tabs, and "paths" \u2014 the project save/export path, the user's home/desktop/temp/appdata folders, the folder they last saved each file type to (paths.last_used.model / texture / screenshot / gltf / animation ...) and recent project paths. Use those to build the absolute paths project_file save/export require. Prefer this to orient yourself before editing.`,
     inputSchema: {},
     annotations: readOnly
   }, forward("get_project_info"));
-  server.registerTool("set_project_settings", {
+  registerStrictTool(server, "set_project_settings", {
     title: "Set project settings",
     description: "Change project name, geometry identifier, texture resolution (UV grid), and format-specific options.",
     inputSchema: {
@@ -34836,7 +34853,7 @@ function registerProjectTools(server) {
 
 // server/src/tools/outliner.ts
 function registerOutlinerTools(server) {
-  server.registerTool("add_groups", {
+  registerStrictTool(server, "add_groups", {
     title: "Add groups (bones)",
     description: 'Create groups in the outliner. IMPORTANT: in Blockbench, groups ARE the animation bones \u2014 build the bone hierarchy with groups (e.g. body > head, body > leg_left...) and put cubes inside them. Order matters: parents must exist before children; groups created earlier in the same batch can be referenced by name as parents. The group "origin" is the pivot point for its rotation and animation. Rotations are degrees, Euler order ZYX: +X swings a hanging limb forward (toward -Z/north, the way entities face).',
     inputSchema: {
@@ -34851,7 +34868,7 @@ function registerOutlinerTools(server) {
     },
     annotations: mutating
   }, forward("add_groups"));
-  server.registerTool("add_cubes", {
+  registerStrictTool(server, "add_cubes", {
     title: "Add cubes",
     description: 'Create cubes (boxes) \u2014 the building blocks of Minecraft-style models. Each cube spans from "from" to "to" in world units (1 unit = 1/16 block; a full block is 16x16x16; +X east, -Z north = the direction entities face, y=0 is the ground). Put cubes in groups (bones) via "parent" so they can be animated. "origin" + "rotation" rotate the cube itself (degrees, Euler ZYX; java_block limits rotation to \xB145\xB0 in 22.5\xB0 steps on one axis). Use "inflate" for overlays like clothing. Per-face UVs/textures go in "faces"; box_uv cubes use "uv_offset" instead. Set "mirror": true to also create the X-mirrored twin (auto-renamed left\u2194right, parented into the mirrored-name group when it exists).',
     inputSchema: {
@@ -34880,7 +34897,7 @@ function registerOutlinerTools(server) {
     },
     annotations: mutating
   }, forward("add_cubes"));
-  server.registerTool("add_meshes", {
+  registerStrictTool(server, "add_meshes", {
     title: "Add meshes (free-form polygons)",
     description: 'Create free-form polygon meshes (only in the "free" format \u2014 check get_project_info). Define named vertices and faces of 3-4 vertex keys. Faces are auto-UV-projected unless you provide per-vertex "uv". For standard shapes prefer add_mesh_primitive.',
     inputSchema: {
@@ -34899,7 +34916,7 @@ function registerOutlinerTools(server) {
     },
     annotations: mutating
   }, forward("add_meshes"));
-  server.registerTool("add_mesh_primitive", {
+  registerStrictTool(server, "add_mesh_primitive", {
     title: "Add mesh primitive",
     description: 'Generate a primitive mesh shape ("free" format only): plane, pyramid, cylinder, cone, sphere, torus, and the Blockbench 5.2 polyhedra icosphere, octahedron, dodecahedron (triangle meshes; "detail" subdivides them toward a sphere \u2014 an icosphere has evenly sized faces, unlike the UV "sphere"). Shapes rest on y=0 around the origin. Faster and cleaner than hand-building vertices.',
     inputSchema: {
@@ -34917,7 +34934,7 @@ function registerOutlinerTools(server) {
     },
     annotations: mutating
   }, forward("add_mesh_primitive"));
-  server.registerTool("edit_mesh", {
+  registerStrictTool(server, "edit_mesh", {
     title: "Edit mesh topology (extrude, inset, loop cut, bevel...)",
     description: `Box-modeling operations on a mesh, run as ordered "steps" (each its own undo step). Each step selects part of the mesh ("select"), then applies "op". select "previous" = what the last step produced (the new faces of an extrude, the inner face of an inset...), so chains like extrude \u2192 inset \u2192 extrude work in ONE call.
 Ops (Blockbench's own tools): extrude {distance, direction: outwards|average|x+|x-|y+|y-|z+|z-, even}; inset {amount 0-100, % toward the face centre}; solidify {thickness} (give a flat cape/brim thickness); loop_cut {cuts 1-16, position 0-1, direction: which edge pair of the selected face to cut across (0/1)}; merge_vertices {distance? (by distance), center?}; dissolve_edges (select edges); create_face (select 3-4 vertices); invert_faces; split (selected faces become a new mesh).
@@ -34946,7 +34963,7 @@ Returns per-step counts and the resulting selection. Run unwrap_mesh after the s
     },
     annotations: mutating
   }, forward("edit_mesh"));
-  server.registerTool("add_loft", {
+  registerStrictTool(server, "add_loft", {
     title: "Add loft (limb/tube from cross-sections)",
     description: 'Build a mesh by sweeping a cross-section through a list of rings \u2014 the fastest way to make low-poly LIMBS (upper arm \u2192 elbow \u2192 forearm \u2192 wrist), legs, baggy trousers, a torso, a neck, fingers, gun barrels, a hat crown. Each ring has a centre "at" (model units, relative to "position"), a "size" [width, depth] and an optional "twist" (deg) and "offset". Rings may bend the path freely; the profile follows it without spinning. A ring with size 0 becomes a pointed tip. profile: "box" (4 sides, the classic low-poly limb), "round" (sides 3-32) or custom [[x,y],...] points in -0.5..0.5. Normals face outward; caps close the ends. Follow with transform_mesh/edit_mesh for shaping and unwrap_mesh before painting. "free" format only.',
     inputSchema: {
@@ -34968,7 +34985,7 @@ Returns per-step counts and the resulting selection. Run unwrap_mesh after the s
     },
     annotations: mutating
   }, forward("add_loft"));
-  server.registerTool("transform_mesh", {
+  registerStrictTool(server, "transform_mesh", {
     title: "Deform mesh vertices (taper, bend, twist...)",
     description: `Shape a mesh (or part of it via "select", same spec as edit_mesh) with ordered deformers, in the mesh's local coordinates:
 - taper {axis, factor, start?, from?: "min"|"max"}: cross-section scales from start (1) to factor along the axis \u2014 trouser legs flaring out, a tapering finger. factor may be [a, b] per remaining axis.
@@ -35007,7 +35024,7 @@ FALLOFF (proportional editing, Blockbench 5.2): "falloff": {radius, curve?, dist
     },
     annotations: mutating
   }, forward("transform_mesh"));
-  server.registerTool("add_planes", {
+  registerStrictTool(server, "add_planes", {
     title: "Add planes (fur/foliage cards)",
     description: 'Create flat planes \u2014 zero-thickness cubes with only their two large faces active. Works in EVERY format (bedrock included; vanilla uses the same trick for grass/fur). THE fur workflow for fluffy models: 1) model the body normally, 2) add fur planes along silhouette edges (back, tail, cheeks, chest) \u2014 single "planes" for tufts/ears/whiskers, "strips" for rows of overlapping tufts along a line, tilted outward 10-35\xB0, 3) give them UV space on an alpha texture and cut jagged silhouettes with paint_texture op "jagged_edge" (mode "erase"). "at" is the center of the BASE edge and the default pivot, so rotation/tilt swings the card around its attachment line.',
     inputSchema: {
@@ -35046,7 +35063,7 @@ FALLOFF (proportional editing, Blockbench 5.2): "falloff": {radius, curve?, dist
     },
     annotations: mutating
   }, forward("add_planes"));
-  server.registerTool("add_locators", {
+  registerStrictTool(server, "add_locators", {
     title: "Add locators",
     description: "Create locators \u2014 named attachment points for particles, items, leads and effects (bedrock formats). Positioned in world units, parented into bones so they follow animation.",
     inputSchema: {
@@ -35059,7 +35076,7 @@ FALLOFF (proportional editing, Blockbench 5.2): "falloff": {radius, curve?, dist
     },
     annotations: mutating
   }, forward("add_locators"));
-  server.registerTool("add_bounding_boxes", {
+  registerStrictTool(server, "add_bounding_boxes", {
     title: "Add bounding boxes",
     description: 'Create bounding boxes \u2014 wireframe collision/hitbox volumes (bedrock formats, and the generic "free" format since Blockbench 5.2). They do not render in screenshots and carry no texture. Parent them into a bone to follow it.',
     inputSchema: {
@@ -35074,7 +35091,7 @@ FALLOFF (proportional editing, Blockbench 5.2): "falloff": {radius, curve?, dist
     },
     annotations: mutating
   }, forward("add_bounding_boxes"));
-  server.registerTool("add_ik_controllers", {
+  registerStrictTool(server, "add_ik_controllers", {
     title: "Add IK controllers (inverse kinematics)",
     description: `Rig limbs for inverse kinematics: each controller is a null object the chain's END bone reaches for, so a leg or arm is animated by moving ONE point instead of keyframing every joint. "target" = end bone (foot/hand), "source" = start bone (thigh/upper arm) \u2014 always pass it, otherwise the chain runs up to the top-level bone and bends the body too. The controller is placed at the target's pivot unless "position" is given, so the rest pose does not change.
 
@@ -35099,7 +35116,7 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
     },
     annotations: mutating
   }, forward("add_ik_controllers"));
-  server.registerTool("bake_ik_animation", {
+  registerStrictTool(server, "bake_ik_animation", {
     title: "Bake IK into keyframes",
     description: "Convert what the IK controllers do in one animation into plain rotation keyframes on the chain bones (sampled at the animation's snapping fps) \u2014 required before exporting to formats that have no IK (Bedrock .animation.json, Java). Pass detach_controllers: true to unhook the controllers afterwards so the preview shows exactly the baked motion.",
     inputSchema: {
@@ -35108,7 +35125,7 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
     },
     annotations: mutating
   }, forward("bake_ik_animation", 6e4));
-  server.registerTool("mirror_elements", {
+  registerStrictTool(server, "mirror_elements", {
     title: "Mirror elements",
     description: "Mirror elements/groups across a symmetry plane \u2014 in place, or as mirrored copies (duplicate: true \u2014 build the left side once, generate the right). Handles cubes (geometry + rotation + box-UV mirror flag + face swap), groups/bones (recursively, with pivots), and meshes (vertices + winding). Names auto-swap left/right tokens (left\u2194right, _l\u2194_r, ...). Default plane: X (center 0 on centered-grid formats, 8 on java_block).",
     inputSchema: {
@@ -35120,7 +35137,7 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
     },
     annotations: mutating
   }, forward("mirror_elements"));
-  server.registerTool("validate_model", {
+  registerStrictTool(server, "validate_model", {
     title: "Validate model",
     description: 'Model health check. Reports: (1) cube-cube INTERSECTIONS via exact OBB overlap tests \u2014 at the rest pose, or posed at animation times (pass "animation" + optional "times") to catch limbs clipping through the body mid-walk; penetration depth is in units. Overlaps inside the SAME bone are skipped by default (intentional in blocky modeling). (2) DETACHED parts: cubes/meshes that float free of the main body \u2014 e.g. legs hovering 1 unit under the torso, or a paw offset from its leg. A part counts as attached when its world box touches or overlaps a part in its own, parent, child or sibling bone; each detached part is reported with its bone, nearest neighbour and the [x,y,z] gap in units, at the rest pose or at the same animation times. No need to compute gaps by hand from query_geometry. (3) Static findings: degenerate cubes, elements outside any bone, untextured faces, UVs out of texture bounds, duplicate bone names, java_block rotation violations. (4) Model stats. Run before export and after big animation passes.',
     inputSchema: {
@@ -35135,7 +35152,7 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
     },
     annotations: readOnly
   }, forward("validate_model", 6e4));
-  server.registerTool("query_geometry", {
+  registerStrictTool(server, "query_geometry", {
     title: "Query world-space geometry",
     description: 'Measure the model in WORLD space, optionally posed at an animation time: overall bounding box, the LOWEST point (which element touches the ground and where \u2014 for planting feet at y=0), per-element AABBs, bone pivot world positions. Pass "animation" + "time" for one pose, or "times" for several (compact per-time summaries). This replaces eval_code for "where is X at t=0.3" questions.',
     inputSchema: {
@@ -35148,7 +35165,7 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
     },
     annotations: readOnly
   }, forward("query_geometry", 6e4));
-  server.registerTool("list_outline", {
+  registerStrictTool(server, "list_outline", {
     title: "List outliner",
     description: "Get the full outliner hierarchy: groups (bones) and elements with names, uuids, positions. Your map of the model \u2014 use it to find ids for other tools.",
     inputSchema: {
@@ -35157,13 +35174,13 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
     },
     annotations: readOnly
   }, forward("list_outline"));
-  server.registerTool("get_element", {
+  registerStrictTool(server, "get_element", {
     title: "Get element details",
     description: "Full details of one element or group: geometry, per-face UVs and textures, mesh vertices/faces with keys.",
     inputSchema: { id: external_exports2.string().describe("uuid or name (from list_outline)") },
     annotations: readOnly
   }, forward("get_element"));
-  server.registerTool("update_elements", {
+  registerStrictTool(server, "update_elements", {
     title: "Update elements",
     description: 'Batch-modify properties of cubes, meshes, groups: geometry (from/to/origin/rotation/inflate), name, visibility, parenting ("parent"), per-face settings ("faces"), mesh vertex positions ("vertices": set to null to delete a vertex). Moving a GROUP origin moves its pivot.',
     inputSchema: {
@@ -35197,13 +35214,13 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
     },
     annotations: mutating
   }, forward("update_elements"));
-  server.registerTool("delete_elements", {
+  registerStrictTool(server, "delete_elements", {
     title: "Delete elements",
     description: "Delete elements/groups by id. Deleting a group deletes its children too. Undoable in Blockbench.",
     inputSchema: { ids: external_exports2.array(external_exports2.string()).min(1) },
     annotations: destructive
   }, forward("delete_elements"));
-  server.registerTool("duplicate_elements", {
+  registerStrictTool(server, "duplicate_elements", {
     title: "Duplicate elements",
     description: "Duplicate elements or whole groups (with children), optionally offsetting the copies. For symmetric limbs prefer mirror_elements with duplicate: true \u2014 it also reflects geometry, pivots and names.",
     inputSchema: {
@@ -35213,7 +35230,7 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
     },
     annotations: mutating
   }, forward("duplicate_elements"));
-  server.registerTool("select_elements", {
+  registerStrictTool(server, "select_elements", {
     title: "Select elements",
     description: "Set the selection (some Blockbench actions operate on selected elements).",
     inputSchema: {
@@ -35226,7 +35243,7 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
 
 // server/src/tools/textures.ts
 function registerTextureTools(server) {
-  server.registerTool("create_texture", {
+  registerStrictTool(server, "create_texture", {
     title: "Create texture",
     description: 'Create a texture: blank, solid color, or from base64 PNG data. In bedrock formats one texture is shared by the whole model. WARNING: without "fill_color" or "data" the texture is FULLY TRANSPARENT \u2014 applying it makes the model render invisible (blank screenshots); the result reports visible_pixels and warns when that happens. TIP: for a fresh model, generate_texture_template is usually better \u2014 it lays out all element UVs automatically.',
     inputSchema: {
@@ -35243,7 +35260,7 @@ function registerTextureTools(server) {
     },
     annotations: mutating
   }, forward("create_texture"));
-  server.registerTool("generate_texture_template", {
+  registerStrictTool(server, "generate_texture_template", {
     title: "Generate texture template",
     description: 'Auto-generate a texture with all element UVs laid out (like Blockbench "Create Template"). Re-arranges element UVs onto the new texture \u2014 do this AFTER modeling, BEFORE painting. Then use paint_texture with face targets.',
     inputSchema: {
@@ -35257,19 +35274,19 @@ function registerTextureTools(server) {
     },
     annotations: mutating
   }, forward("generate_texture_template", 45e3));
-  server.registerTool("list_textures", {
+  registerStrictTool(server, "list_textures", {
     title: "List textures",
     description: "List all textures with sizes, UV sizes and flags.",
     inputSchema: {},
     annotations: readOnly
   }, forward("list_textures"));
-  server.registerTool("delete_texture", {
+  registerStrictTool(server, "delete_texture", {
     title: "Delete texture",
     description: "Remove a texture from the project (undoable). In single-texture formats the remaining first texture becomes the model texture again.",
     inputSchema: { id: external_exports2.string().describe("Texture name/uuid") },
     annotations: destructive
   }, forward("delete_texture"));
-  server.registerTool("get_texture", {
+  registerStrictTool(server, "get_texture", {
     title: "View texture (whole atlas or one face)",
     description: `Return the texture image (PNG) so you can see it. Pixel-art textures are upscaled crisply.
 
@@ -35285,7 +35302,7 @@ ZOOM IN: pass "element" (cube, GROUP, or "*" for the whole model) to crop the at
     },
     annotations: readOnly
   }, forward("get_texture"));
-  server.registerTool("texture_layers", {
+  registerStrictTool(server, "texture_layers", {
     title: "Texture layers & layer groups",
     description: `List and edit a texture's layers \u2014 Photoshop-style stacking with opacity, blend modes and (Blockbench 5.2) layer GROUPS. Without "ops" it just lists the layers (bottom \u2192 top). Ops run in order, as one undo step:
 - enable: turn layers on (the current image becomes the base layer)
@@ -35315,7 +35332,7 @@ Opacity is 0-1. Paint into a layer with paint_texture / paint_faces "layer"; vie
     },
     annotations: mutating
   }, forward("texture_layers"));
-  server.registerTool("import_texture", {
+  registerStrictTool(server, "import_texture", {
     title: "Import texture file",
     description: "Import an image file from disk as a texture.",
     inputSchema: {
@@ -35324,7 +35341,7 @@ Opacity is 0-1. Paint into a layer with paint_texture / paint_faces "layer"; vie
     },
     annotations: mutating
   }, forward("import_texture"));
-  server.registerTool("apply_texture", {
+  registerStrictTool(server, "apply_texture", {
     title: "Apply texture",
     description: 'Assign a texture to element faces. Without "elements": applies to all elements (mode "blank" = only untextured faces).',
     inputSchema: {
@@ -35334,7 +35351,7 @@ Opacity is 0-1. Paint into a layer with paint_texture / paint_faces "layer"; vie
     },
     annotations: mutating
   }, forward("apply_texture"));
-  server.registerTool("paint_texture", {
+  registerStrictTool(server, "paint_texture", {
     title: "Paint texture",
     description: `Draw on a texture with declarative ops (batched in one call, one undo step). Pass "layer" to paint into a separate texture layer (created if missing). Op types: "pixel" {pixels: [[x,y],...]}, "line" {from, to, thickness?}, "rect" {from, to, filled?, thickness?}, "ellipse" {center, radius: [rx,ry], filled?}, "fill" (bucket) {at, tolerance?}, "gradient" (see "stops" and "space"), "clear" {from, to}, "jagged_edge" (pixel-art fur teeth along one rect edge \u2014 mode "erase" cuts the silhouette into transparency for fur planes, mode "color" draws colored teeth), "noise" (seeded speckle of color/color2; with no target and no from/to it covers the WHOLE bitmap), "strands" (seeded fur dashes whose count and length scale with the target rect, so one op reads right on a small paw and a big flank). Every op takes "color" (CSS string) and "opacity" (0-1).
 
@@ -35388,7 +35405,7 @@ SHADING ACROSS CUBES: a face-local gradient restarts on every cube, which makes 
     },
     annotations: mutating
   }, forward("paint_texture"));
-  server.registerTool("paint_faces", {
+  registerStrictTool(server, "paint_faces", {
     title: "Paint faces solid colors",
     description: `Fill whole cube or mesh faces with solid colors in one call \u2014 "paint this face of this cube this color" with zero UV math. Pass a cube, a mesh, a GROUP (recurses into all its cubes and meshes), or "*" for the whole model. Mesh faces are filled exactly inside their UV polygon. Each face's own texture and UV rect are resolved automatically; opacity 1 overwrites, <1 blends. NOTE: faces sharing UV space (e.g. mirrored limbs reusing a rect) get painted together \u2014 give faces their own UV space first (generate_texture_template) for independent colors.`,
     inputSchema: {
@@ -35403,7 +35420,7 @@ SHADING ACROSS CUBES: a face-local gradient restarts on every cube, which makes 
     },
     annotations: mutating
   }, forward("paint_faces"));
-  server.registerTool("resize_texture", {
+  registerStrictTool(server, "resize_texture", {
     title: "Resize texture",
     description: "Resize a texture bitmap (nearest-neighbor). stretch: false keeps content at top-left instead of scaling.",
     inputSchema: {
@@ -35415,7 +35432,7 @@ SHADING ACROSS CUBES: a face-local gradient restarts on every cube, which makes 
     },
     annotations: mutating
   }, forward("resize_texture"));
-  server.registerTool("set_texture_resolution", {
+  registerStrictTool(server, "set_texture_resolution", {
     title: "Set project UV resolution",
     description: "Set the project texture/UV grid size (e.g. 64x64). modify_uv scales existing UV mappings proportionally.",
     inputSchema: {
@@ -35471,7 +35488,7 @@ function registerUvTools(server) {
       }
     }
   });
-  server.registerTool("unwrap_mesh", {
+  registerStrictTool(server, "unwrap_mesh", {
     title: "Unwrap meshes into UV islands",
     description: 'UV-unwrap cubes and meshes onto a NEW packed texture, the way a low-poly character is prepared for hand painting. Unlike generate_texture_template, connected mesh faces are joined into islands (a limb becomes one strip instead of dozens of loose faces), so painting runs continuously across them.\n- seams: cut ("divide") or force-join ("join") specific mesh edges before unwrapping \u2014 e.g. cut a sleeve along its inner side. "auto" clears a seam.\n- seam_angle / island_angle: faces only join across edges flatter than seam_angle, and an island stops growing once it bends more than island_angle in total (defaults 36 / 45).\n- density_scale: more or fewer texels for chosen parts, e.g. {"head": 2, "boots": 0.5} \u2014 give the face and torso extra detail.\n- keep_paint (default true): texels already painted on the old UVs are copied to the new layout face by face, so you can re-unwrap after modeling changes without losing paint.\nReports texel density (texture px per model unit) min/median/max. Then paint with paint_texture/paint_faces targets or bake_texture.',
     inputSchema: {
@@ -35494,7 +35511,7 @@ function registerUvTools(server) {
     },
     annotations: mutating
   }, forward("unwrap_mesh"));
-  server.registerTool("bake_texture", {
+  registerStrictTool(server, "bake_texture", {
     title: "Bake hand-painted shading into the texture",
     description: `Paint lighting into the texture the way hand-painted low-poly / PS1 characters are shaded \u2014 no runtime lights needed. Works on cubes and meshes (any UV layout). Each pass contributes SHADE STEPS per texel; the sum is snapped to whole steps of a hue-shifting pixel-art ramp built from each texel's own flat colour (shadows darker + cooler + a bit more saturated, highlights lighter + warmer), so the result reads as deliberate pixel-art bands, not airbrush.
 Passes (default light + ao + edges):
@@ -35544,7 +35561,7 @@ WORKFLOW: paint flat base colours (paint_faces / paint_texture), then bake into 
     },
     annotations: mutating
   }, forward("bake_texture"));
-  server.registerTool("blend_seams", {
+  registerStrictTool(server, "blend_seams", {
     title: "Blend texture seams (soft edges between faces)",
     description: `Soften the hard colour breaks where faces meet \u2014 across UV seams on meshes, around cube edges and where separate parts touch. The world-space counterpart of Blockbench 5.2's screen-space brush: each texel within "width" texels of a face edge is averaged with the texels next to it IN 3D, including those of the neighbouring face, so both sides meet at a shared colour and fade back to their own colour further in. Faces meeting at more than "max_angle" (default 100\xB0, so cube corners blend) are left alone. Use after painting flat colours or projecting a reference, before bake_texture.`,
     inputSchema: {
@@ -35559,7 +35576,7 @@ WORKFLOW: paint flat base colours (paint_faces / paint_texture), then bake into 
     },
     annotations: mutating
   }, forward("blend_seams"));
-  server.registerTool("palette", {
+  registerStrictTool(server, "palette", {
     title: "Colour ramps & palette lock",
     description: 'Colour discipline for pixel-art textures.\n- ramp {colors: ["#base", ...], shadows (2), highlights (2), ramp?}: build a hue-shifting ramp per base colour (shadows darker + cooler + slightly more saturated, highlights lighter + warmer + less saturated). Returns the hexes and a swatch image \u2014 pick flat colours and accents from these so the whole character shares one coherent palette.\n- extract {texture, max_colors?}: unique colour count, most used colours, and a reduced palette.\n- quantize {texture, palette, layer?, dither?}: snap every pixel to a palette \u2014 "auto" (median cut to max_colors, default 24), "ramps" (ramps from "colors"), a built-in (pico8, sweetie16, endesga32, db32, aap64, resurrect64, apollo) or an array of hexes. Run it last to clean up stray colours from painting/baking/projection. With texture layers it works on the given (or active) layer.',
     inputSchema: {
@@ -35594,7 +35611,7 @@ WORKFLOW: paint flat base colours (paint_faces / paint_texture), then bake into 
     tolerance: external_exports2.number().optional().describe("Background colour tolerance per channel (default 40)"),
     resolution: external_exports2.number().optional().describe("Model render size in px")
   };
-  server.registerTool("compare_reference", {
+  registerStrictTool(server, "compare_reference", {
     title: "Compare the model to a reference image",
     description: `Score how well the model's SILHOUETTE matches a reference picture from the same angle, and say where it differs. The model is rendered from view/yaw/pitch, fitted to the reference silhouette by height and centred, then compared: IoU (1 = identical, >0.85 close), aspect ratios, and per height band (top \u2192 bottom) the model vs reference width and centre shift, with plain advice like "40-50% from top: model is 22% NARROWER (~3 units)". Returns an image: reference | fitted model | overlay (RED = model has too much, BLUE = missing). Use it in a loop: compare \u2192 adjust (transform_mesh / update_elements / add_loft) \u2192 compare again. Matching the camera angle matters more than anything \u2014 try a few yaw values if the reference is a 3/4 view.`,
     inputSchema: {
@@ -35604,7 +35621,7 @@ WORKFLOW: paint flat base colours (paint_faces / paint_texture), then bake into 
     },
     annotations: readOnly
   }, forward("compare_reference"));
-  server.registerTool("project_reference", {
+  registerStrictTool(server, "project_reference", {
     title: "Project a reference image onto the texture",
     description: 'Paint the reference picture onto the model through the same fitted camera as compare_reference \u2014 a fast, faithful starting point for the texture (colours, patterns, buttons, trim in the right places). Only texels that face the camera and are not hidden behind other parts are painted; run it again from other views (back/side) with matching pictures, or paint the rest by hand. Fix proportions first (compare_reference), unwrap first (unwrap_mesh), paint into a "layer" to keep it separate, then palette {action:"quantize"} to snap to a tight palette and bake_texture for lighting.',
     inputSchema: {
@@ -35616,7 +35633,7 @@ WORKFLOW: paint flat base colours (paint_faces / paint_texture), then bake into 
     },
     annotations: mutating
   }, forward("project_reference"));
-  server.registerTool("record_build", {
+  registerStrictTool(server, "record_build", {
     title: "Record a build timelapse (GIF)",
     description: 'Record the model being built, part by part, like the turnaround/timelapse GIFs artists post. "start" fixes a camera and scale; from then on every finished edit (each undo step) captures a frame \u2014 the model grows in place. "frame" captures one manually, "status" reports, "stop" writes an animated GIF to "path" (fps, hold_last seconds on the final frame) and returns a contact sheet; "cancel" discards. Frames that look identical to the previous one are skipped.',
     inputSchema: {
@@ -35638,7 +35655,7 @@ WORKFLOW: paint flat base colours (paint_faces / paint_texture), then bake into 
 
 // server/src/tools/animation.ts
 function registerAnimationTools(server) {
-  server.registerTool("create_animation", {
+  registerStrictTool(server, "create_animation", {
     title: "Create animation",
     description: 'Create an animation. Blockbench animates GROUPS (bones): rotation/position/scale channels per bone. Works for rigged models (deep bone hierarchies) and simple group-based models alike \u2014 any cube you want to move must be inside a group. After creating, add keyframes with set_keyframes. Bedrock naming convention: "animation.<model>.<action>".',
     inputSchema: {
@@ -35654,19 +35671,19 @@ function registerAnimationTools(server) {
     },
     annotations: mutating
   }, forward("create_animation"));
-  server.registerTool("list_animations", {
+  registerStrictTool(server, "list_animations", {
     title: "List animations",
     description: "List all animations with lengths and per-bone keyframe counts.",
     inputSchema: {},
     annotations: readOnly
   }, forward("list_animations"));
-  server.registerTool("get_animation", {
+  registerStrictTool(server, "get_animation", {
     title: "Get animation details",
     description: "Full keyframe dump of one animation: every bone, channel, keyframe time/values/interpolation.",
     inputSchema: { id: external_exports2.string().optional().describe("Name or uuid (default: selected)") },
     annotations: readOnly
   }, forward("get_animation"));
-  server.registerTool("update_animation", {
+  registerStrictTool(server, "update_animation", {
     title: "Update animation properties",
     description: `Change animation name, loop mode, length, snapping, Molang properties. Setting a SHORTER "length" is honoured \u2014 any keyframes left beyond the new end are listed in the result's "warning" so you can move them with edit_keyframes or delete them. Raising "snapping" (the FPS grid) makes your intended keyframe times land exactly: 0.3s needs a multiple of 10 fps, not the default 24.`,
     inputSchema: {
@@ -35681,13 +35698,13 @@ function registerAnimationTools(server) {
     },
     annotations: mutating
   }, forward("update_animation"));
-  server.registerTool("delete_animation", {
+  registerStrictTool(server, "delete_animation", {
     title: "Delete animation",
     description: "Delete an animation (undoable).",
     inputSchema: { id: external_exports2.string() },
     annotations: destructive
   }, forward("delete_animation"));
-  server.registerTool("set_keyframes", {
+  registerStrictTool(server, "set_keyframes", {
     title: "Set keyframes",
     description: `The main animation tool: batch-create keyframes for multiple bones/channels in one call. Channels: "rotation" (degrees), "position" (units), "scale" (multiplier). "values" is [x,y,z] \u2014 numbers or MOLANG strings (e.g. "math.sin(query.anim_time*360)*15" for procedural motion). ROTATION SIGNS (Euler ZYX around the bone pivot): +X swings a hanging limb FORWARD (toward -Z/north, the way entities face), -X backward; +Y yaws CCW from above; +Z rolls the top toward west. Interpolation: linear, catmullrom (smooth), bezier (custom handles), step (instant). Keyframes at an existing time replace it; "replace": true clears the whole channel first.
 
@@ -35723,7 +35740,7 @@ Example walk cycle: leg rotation [{time:0, values:[-30,0,0]}, {time:0.25, values
     },
     annotations: mutating
   }, forward("set_keyframes"));
-  server.registerTool("edit_keyframes", {
+  registerStrictTool(server, "edit_keyframes", {
     title: "Move / retime / delete keyframes",
     description: 'THE retime and delete tool for keyframes that already exist. Select them by bone, channel and/or time_range, then: move them to an exact time (set_time), shift them (time_offset), stretch or compress the whole clip (time_scale), snap them off the FPS grid ("snap": false \u2014 how you fix a keyframe that landed on 1.20833s instead of 1.2s), change interpolation, set or scale values, or delete them (delete: true).\n\nUse "resize_to_content": true to shrink the animation length back down to the last remaining keyframe \u2014 without it the length only ever grows. The result reports both the clip length and the content length.',
     inputSchema: {
@@ -35745,7 +35762,7 @@ Example walk cycle: leg rotation [{time:0, values:[-30,0,0]}, {time:0.25, values
     },
     annotations: destructive
   }, forward("edit_keyframes"));
-  server.registerTool("mirror_keyframes", {
+  registerStrictTool(server, "mirror_keyframes", {
     title: "Mirror keyframes (left\u2194right bones)",
     description: 'Copy keyframes from one bone to its opposite-side partner with X-symmetry value mirroring (rotation [x,-y,-z], position [-x,y,z], scale unchanged; Molang strings are negated as -(expr)). "phase_offset" shifts the copy in time, wrapping around the animation length \u2014 THE walk-cycle tool: author the left leg, then mirror to the right leg with phase_offset = half the cycle. Without "mappings", bones are auto-paired by left/right name tokens (only into empty targets). Bezier handles and step/catmullrom interpolation are preserved.',
     inputSchema: {
@@ -35763,7 +35780,7 @@ Example walk cycle: leg rotation [{time:0, values:[-30,0,0]}, {time:0.25, values
     },
     annotations: mutating
   }, forward("mirror_keyframes"));
-  server.registerTool("add_effect_keyframes", {
+  registerStrictTool(server, "add_effect_keyframes", {
     title: "Add effect keyframes",
     description: "Add particle / sound / timeline-script keyframes to an animation (bedrock effect channels).",
     inputSchema: {
@@ -35779,7 +35796,7 @@ Example walk cycle: leg rotation [{time:0, values:[-30,0,0]}, {time:0.25, values
     },
     annotations: mutating
   }, forward("add_effect_keyframes"));
-  server.registerTool("apply_animation_preset", {
+  registerStrictTool(server, "apply_animation_preset", {
     title: "Apply animation preset",
     description: "Apply a built-in Blockbench motion preset to a bone: float, flap, swing, strike, scale_in, scale_out, drop_down, impact, shiver, sway, shake, jump, swell, circle, open_door, close_door, look_at_target, rotate_to_camera, flicker, hide. Quick canned motion \u2014 inspect with get_animation afterwards.",
     inputSchema: {
@@ -35789,7 +35806,7 @@ Example walk cycle: leg rotation [{time:0, values:[-30,0,0]}, {time:0.25, values
     },
     annotations: mutating
   }, forward("apply_animation_preset"));
-  server.registerTool("variable_placeholders", {
+  registerStrictTool(server, "variable_placeholders", {
     title: "Molang variable placeholders",
     description: `Give Molang variables a preview value so animations that read them (variable.attack_time, query.is_sneaking, query.modified_move_speed...) actually move in preview_animation / render_animation instead of evaluating to 0. Edits the Variable Placeholders panel: "add" writes lines of the four kinds Blockbench 5.2's Create Variable Placeholder tool knows \u2014 value (fixed number/Molang), slider (adjustable number with step/range), toggle (0/1), impulse (briefly 1). "values" then sets sliders/toggles by name. "text" replaces the whole panel. Without params it just reports the current state.`,
     inputSchema: {
@@ -35807,7 +35824,7 @@ Example walk cycle: leg rotation [{time:0, values:[-30,0,0]}, {time:0.25, values
     },
     annotations: mutating
   }, forward("variable_placeholders"));
-  server.registerTool("preview_animation", {
+  registerStrictTool(server, "preview_animation", {
     title: "Preview animation at time",
     description: "Pose the model at a given animation time and return a screenshot \u2014 your main feedback loop while animating.",
     inputSchema: {
@@ -35819,7 +35836,7 @@ Example walk cycle: leg rotation [{time:0, values:[-30,0,0]}, {time:0.25, values
     },
     annotations: readOnly
   }, forward("preview_animation", 6e4));
-  server.registerTool("render_animation", {
+  registerStrictTool(server, "render_animation", {
     title: "Render animation frames",
     description: "Render 2-8 frames of an animation as images (chronological). Use to verify motion arcs at a glance.",
     inputSchema: {
@@ -35836,7 +35853,7 @@ Example walk cycle: leg rotation [{time:0, values:[-30,0,0]}, {time:0.25, values
 
 // server/src/tools/armature.ts
 function registerArmatureTools(server) {
-  server.registerTool("add_armature", {
+  registerStrictTool(server, "add_armature", {
     title: "Add armature (skeleton for skinned meshes)",
     description: `Build a skeleton for SKINNED meshes ("free" format): an armature holds bones, and meshes inside it bend smoothly with their bones by vertex weights \u2014 one continuous body that deforms at the joints, unlike group bones that move whole parts rigidly. Use groups for blocky Minecraft rigs; use an armature for low-poly characters, tails, tentacles and capes made of one mesh.
 
@@ -36015,7 +36032,7 @@ Every action returns the mesh's stack and face counts (cage / viewport / export)
 
 // server/src/tools/materials.ts
 function registerMaterialTools(server) {
-  server.registerTool("generate_pbr_map", {
+  registerStrictTool(server, "generate_pbr_map", {
     title: "Generate PBR maps (height, normal, MER)",
     description: `Derive PBR maps from a colour texture \u2014 Blockbench 5.2's "Generate PBR Map" without the dialog, several maps per call. The colour texture is put into a material (texture group) if it is not in one yet, and each map lands in that material: height and normal get their own textures, metalness / emissive / roughness are channels (R / G / B) of one MER texture, so generating "roughness" leaves the metalness already in it alone. Re-running overwrites the same maps.
 
@@ -36060,7 +36077,7 @@ function registerDisplayTools(server) {
       }
     }
   });
-  server.registerTool("capture_screenshot", {
+  registerStrictTool(server, "capture_screenshot", {
     title: "Screenshot the model",
     description: `Render the current model to an image (offscreen renderer \u2014 works even while the Blockbench window is minimized or covered). Use often \u2014 after building geometry, texturing, posing. Angle presets: ${anglePresets}; or pass an explicit camera. The camera auto-fits the model bounds for presets.`,
     inputSchema: {
@@ -36074,7 +36091,7 @@ function registerDisplayTools(server) {
     },
     annotations: readOnly
   }, forward("capture_screenshot", 6e4));
-  server.registerTool("capture_multi_view", {
+  registerStrictTool(server, "capture_multi_view", {
     title: "Multi-view screenshots",
     description: "Render the model from several angles at once (default: north, east, top, isometric_right). The fastest way to check overall proportions.",
     inputSchema: {
@@ -36085,7 +36102,7 @@ function registerDisplayTools(server) {
     },
     annotations: readOnly
   }, forward("capture_multi_view", 12e4));
-  server.registerTool("preview_models", {
+  registerStrictTool(server, "preview_models", {
     title: "Reference models (player, crafting table, ...)",
     description: `Show, hide and place Blockbench's reference models next to your model \u2014 the Minecraft player, the crafting table (new in 5.2), and any others the app has \u2014 to judge scale and proportions. Since Blockbench 5.2 they can be moved, rotated and scaled, and the placement is remembered across restarts. They render in capture_screenshot (add include_reference_models: true so the camera frames them). Without "models" it lists them.`,
     inputSchema: {
@@ -36100,7 +36117,7 @@ function registerDisplayTools(server) {
     },
     annotations: mutating
   }, forward("preview_models"));
-  server.registerTool("reference_images", {
+  registerStrictTool(server, "reference_images", {
     title: "Reference images (incl. 3D planes)",
     description: `Add, move and remove reference images/videos (concept art, blueprints, photos) in the Blockbench viewport. Blockbench 5.2 adds view_mode "plane": the image becomes a panel in the 3D scene that moves with the model \u2014 e.g. a side view at plane_position [0, 8, -16] facing the model. Other modes: "flat_image" (overlay fixed to the screen) and "blueprint" (pinned to an orthographic view). Videos (mp4/mov/wmv) get "video" controls: seek, play/pause, mute, volume; the listing reports each video's duration, time and state. NOTE: these are for the USER \u2014 they do not show up in capture_screenshot. Without params it lists them.`,
     inputSchema: {
@@ -36280,7 +36297,7 @@ function registerPixelArtTools(server) {
 
 // server/src/tools/escape.ts
 function registerEscapeTools(server) {
-  server.registerTool("run_action", {
+  registerStrictTool(server, "run_action", {
     title: "Run Blockbench action",
     description: "Trigger any built-in Blockbench action by id (menu items, tools). Escape hatch for features without a dedicated tool. Errors suggest similar ids if not found.",
     inputSchema: {
@@ -36290,7 +36307,7 @@ function registerEscapeTools(server) {
     },
     annotations: mutating
   }, forward("run_action"));
-  server.registerTool("eval_code", {
+  registerStrictTool(server, "eval_code", {
     title: "Run JavaScript in Blockbench",
     description: `Execute raw JavaScript inside Blockbench with full API access (Project, Cube, Group, Mesh, Animation, Texture, Undo, Canvas, Codecs, THREE...). The ultimate escape hatch when no dedicated tool fits. Wrapped in an undo step by default; returned promises are awaited. The value of the last expression is returned, and a top-level "return" or "await" works too (the code is auto-wrapped in an async function when needed \u2014 no manual IIFE). Return a "data:image/..." string (or {__image}/{__images: [...]}) to get real images back. Large results: pass "result_file" to write the full result to disk, or raise "max_length" (default 30000 chars, truncated beyond).
 
@@ -36306,13 +36323,13 @@ Use sparingly and prefer dedicated tools (query_geometry/validate_model cover mo
     },
     annotations: destructive
   }, forward("eval_code", 6e4));
-  server.registerTool("undo", {
+  registerStrictTool(server, "undo", {
     title: "Undo",
     description: "Undo the last edit(s) in Blockbench. All MCP edits are undoable.",
     inputSchema: { steps: external_exports2.number().optional() },
     annotations: mutating
   }, forward("undo"));
-  server.registerTool("redo", {
+  registerStrictTool(server, "redo", {
     title: "Redo",
     description: "Redo previously undone edit(s).",
     inputSchema: { steps: external_exports2.number().optional() },
@@ -36368,7 +36385,7 @@ function registerTools(server) {
 }
 
 // server/src/server-factory.ts
-var SERVER_VERSION = "1.11.1-local.3";
+var SERVER_VERSION = "1.11.1-local.4";
 var SERVER_INSTRUCTIONS = [
   "Blockbench modeling conventions (Minecraft-style):",
   "- Units: 1 unit = 1/16 block (a standard block is 16x16x16). Y is up; the ground plane is y=0.",
@@ -36395,20 +36412,6 @@ function createBlockbenchMcpServer() {
   }, {
     instructions: SERVER_INSTRUCTIONS
   });
-  const anyServer = server;
-  if (typeof anyServer.validateToolInput === "function") {
-    const origValidateToolInput = anyServer.validateToolInput.bind(server);
-    anyServer.validateToolInput = (tool, args, toolName) => origValidateToolInput(tool, args ?? {}, toolName);
-  }
-  const origRegisterTool = server.registerTool.bind(server);
-  server.registerTool = (name, config2, cb) => origRegisterTool(
-    name,
-    {
-      ...config2,
-      inputSchema: strictifyToolInputSchema(config2?.inputSchema)
-    },
-    cb
-  );
   registerTools(server);
   const unsubscribe = onExternalTools((tools) => syncExternalTools(server, tools));
   return { server, dispose: unsubscribe };
