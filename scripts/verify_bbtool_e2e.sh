@@ -23,9 +23,14 @@ else
   exit 2
 fi
 
-WORK_DIR="/tmp/bbtool-ci"
-rm -rf "$WORK_DIR"
-mkdir -p "$WORK_DIR"
+# Unique per-run scratch directory cleaned up on exit (Recheck-4 F1)
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bbtool-ci.XXXXXX")"
+cleanup() {
+  if [ -n "${WORK_DIR:-}" ] && [ -d "$WORK_DIR" ]; then
+    rm -rf "$WORK_DIR"
+  fi
+}
+trap cleanup EXIT
 
 # 1. Validate, compile (geo), and cross-check ALL 9 .bbmodel files
 for m in "${REPO_ROOT}"/output/mobs/*.bbmodel "${REPO_ROOT}"/examples/*.bbmodel; do
@@ -56,15 +61,21 @@ for a in "${REPO_ROOT}"/output/addons/*.mcaddon; do
 done
 
 # 3. Usecheck F2: [0,0,0] cube in exported .geo.json MUST fail bbtool check
-python3 - <<'PY'
+python3 - "$WORK_DIR" <<'PY'
 import json
-with open("/tmp/bbtool-ci/frost_golem/frost_golem.geo.json", "r", encoding="utf-8") as fh:
+import os
+import sys
+
+work_dir = sys.argv[1]
+src_geo = os.path.join(work_dir, "frost_golem", "frost_golem.geo.json")
+dst_geo = os.path.join(work_dir, "bad_zero_cube.geo.json")
+with open(src_geo, "r", encoding="utf-8") as fh:
     doc = json.load(fh)
 for bone in doc["minecraft:geometry"][0]["bones"]:
     if bone.get("cubes"):
         bone["cubes"][0]["size"] = [0, 0, 0]
         break
-with open("/tmp/bbtool-ci/bad_zero_cube.geo.json", "w", encoding="utf-8") as fh:
+with open(dst_geo, "w", encoding="utf-8") as fh:
     json.dump(doc, fh)
 PY
 
@@ -84,9 +95,13 @@ fi
 echo "[PASS] F4: bbtool pack reported overwrote_existing and honoured --no-clobber"
 
 # 5. Usecheck F5: flat 1-color 128x64 PNG emits non-fatal warning in bbtool check --json
-python3 - <<'PY'
+python3 - "$WORK_DIR" <<'PY'
+import os
 import struct
+import sys
 import zlib
+
+work_dir = sys.argv[1]
 
 def chunk(tag: bytes, data: bytes) -> bytes:
     crc = zlib.crc32(tag + data) & 0xFFFFFFFF
@@ -99,7 +114,7 @@ png = (
     + chunk(b"IDAT", zlib.compress(row * 64))
     + chunk(b"IEND", b"")
 )
-with open("/tmp/bbtool-ci/flat_128x64.png", "wb") as fh:
+with open(os.path.join(work_dir, "flat_128x64.png"), "wb") as fh:
     fh.write(png)
 PY
 
@@ -151,6 +166,29 @@ cat > "$PAINT_STEPS" <<EOF
         { "element": "torso", "faces": ["north"], "color": "#ecc94b" },
         { "element": "skull", "faces": "all", "color": "#718096" },
         { "element": "skull", "faces": ["north"], "color": "#63b3ed" }
+      ]
+    }
+  },
+  {
+    "tool": "paint_texture",
+    "args": {
+      "ops": [
+        {
+          "type": "gradient",
+          "target": { "element": "torso", "faces": ["east", "west", "south"] },
+          "stops": [
+            { "at": 0.0, "color": "#718096" },
+            { "at": 1.0, "color": "#2d3748" }
+          ]
+        },
+        {
+          "type": "noise",
+          "target": { "element": "skull", "face": "up" },
+          "color": "#a0aec0",
+          "color2": "#4a5568",
+          "density": 0.3,
+          "seed": 42
+        }
       ]
     }
   },

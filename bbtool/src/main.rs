@@ -422,8 +422,13 @@ mod tests {
         check::check_geo_doc(&compiled.geo_json, &mut geo_rep);
         assert!(geo_rep.ok(), "geo errors: {:?}", geo_rep.errors);
 
-        let tmp_dir = std::env::temp_dir().join("bbtool_unit_test");
-        let _ = fs::remove_dir_all(&tmp_dir);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id();
+        let dir_name = format!("bbtool_unit_{pid}_{nanos}");
+        let tmp_dir = std::env::temp_dir().join(dir_name);
         fs::create_dir_all(&tmp_dir).unwrap();
         let bb_path = tmp_dir.join("test_beetle.bbmodel");
         let addon_path = tmp_dir.join("test_beetle.mcaddon");

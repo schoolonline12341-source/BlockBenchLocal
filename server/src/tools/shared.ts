@@ -119,6 +119,12 @@ export function strictifyZodType<T extends z.ZodTypeAny>(schema: T): T {
  * Allow MCP `tools/call` requests that omit `"arguments"` (`undefined`) on
  * zero-arg or all-optional tools to parse against `{}` while still rejecting
  * any non-object or unrecognized keys via `.strict()`.
+ *
+ * Upgrade note (Recheck-4): wraps Zod's public `safeParse`/`safeParseAsync`
+ * methods on the top-level `ZodObject` instance so `normalizeObjectSchema`
+ * continues to see an unwrapped `ZodObject` for JSON Schema generation.
+ * Covered at the MCP transport level by `scripts/smoke-test.mjs` (`get_status`
+ * with omitted `arguments`); keep that assertion green across Zod upgrades.
  */
 function withOmittedArgsSupport<T extends z.ZodTypeAny>(schema: T): T {
   const origSync = schema.safeParse.bind(schema);

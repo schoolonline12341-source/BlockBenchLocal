@@ -116,5 +116,19 @@ check(
   directRegisterBypass.join(', '),
 );
 
+// 9. Recheck-4 F1 guard: verify_bbtool_e2e.sh and bbtool unit tests use unique temp directories (no fixed /tmp/bbtool-ci)
+const verifyBbtoolE2e = fs.readFileSync(path.join(root, 'scripts', 'verify_bbtool_e2e.sh'), 'utf8');
+check(
+  'scripts/verify_bbtool_e2e.sh allocates unique mktemp -d + EXIT trap with zero fixed /tmp/bbtool-ci paths (Recheck-4 F1)',
+  verifyBbtoolE2e.includes('mktemp -d') &&
+    verifyBbtoolE2e.includes('trap cleanup EXIT') &&
+    !/\/tmp\/bbtool-ci(?![.\w-])/.test(verifyBbtoolE2e),
+);
+const bbtoolMainRs = fs.readFileSync(path.join(root, 'bbtool', 'src', 'main.rs'), 'utf8');
+check(
+  'bbtool/src/main.rs unit test uses per-process/timestamp scratch dir instead of fixed bbtool_unit_test (Recheck-4 F1)',
+  !bbtoolMainRs.includes('"bbtool_unit_test"') && bbtoolMainRs.includes('std::process::id()'),
+);
+
 console.log(failures ? `\n${failures} repo integrity check(s) FAILED` : '\nALL REPO INTEGRITY & AUDIT GUARD CHECKS PASSED');
 process.exit(failures ? 1 : 0);
