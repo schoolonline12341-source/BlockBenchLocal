@@ -48,15 +48,15 @@ bbtool {VERSION} — Headless Blockbench & Minecraft Bedrock Model Doctor
 
 USAGE:
   bbtool validate <model.bbmodel> [--json]
-  bbtool geo      <model.bbmodel> -o <out_dir/> [--id <geometry.id>] [--json]
-  bbtool pack     <dir_or_bbmodel> -o <mob.mcaddon> [--id <id>] [--name <Name>] [--namespace <ns>] [--seed <seed>] [--json]
-  bbtool check    <mob.mcaddon | model.geo.json | model.animation.json> [--json]
+  bbtool geo      <model.bbmodel> -o <out_dir/> [--id <geometry.id>] [--force | --no-clobber] [--json]
+  bbtool pack     <dir_or_bbmodel> -o <mob.mcaddon> [--id <id>] [--name <Name>] [--namespace <ns>] [--seed <seed>] [--force | --no-clobber] [--json]
+  bbtool check    <mob.mcaddon | model.geo.json | model.animation.json | texture.png> [--json]
 
 SUBCOMMANDS:
   validate   Run 15-axis 3D OBB overlap checks, ground contact (Y=0), zero-volume, coplanar z-fighting & bone sanity
   geo        Compile .bbmodel -> deterministic Bedrock 1.12.0 .geo.json + 1.8.0 .animation.json + .png texture
   pack       Package Bedrock Resource Pack + Behavior Pack + RFC-4122 UUIDs into an installable .mcaddon
-  check      Verify .mcaddon / .geo.json / .animation.json cross-pack UUIDs, identifiers, PNG IHDR & references"
+  check      Verify .mcaddon / .geo.json / .animation.json / .png semantics, cube sizes, UUIDs & flat-texture hints"
     );
 }
 
@@ -77,6 +77,7 @@ fn run(args: &[String]) -> Result<bool, String> {
 }
 
 fn cmd_validate(args: &[String], json_mode: bool) -> Result<bool, String> {
+    validate_known_flags(args, &[], &["--json"])?;
     let positional = positional_args(args, &[]);
     if positional.is_empty() {
         return Err("validate requires at least one <model.bbmodel> path".into());
@@ -133,13 +134,19 @@ fn cmd_validate(args: &[String], json_mode: bool) -> Result<bool, String> {
 }
 
 fn cmd_geo(args: &[String], json_mode: bool) -> Result<bool, String> {
+    let value_flags = ["-o", "--out-dir", "--out", "--id", "--identifier"];
+    let bool_flags = ["--json", "--force", "-f", "--no-clobber"];
+    validate_known_flags(args, &value_flags, &bool_flags)?;
+
     let out_dir = flag_value(args, "-o")
         .or_else(|| flag_value(args, "--out-dir"))
         .or_else(|| flag_value(args, "--out"))
         .map(PathBuf::from)
         .ok_or("geo requires `-o <out_dir>`")?;
     let id_override = flag_value(args, "--id").or_else(|| flag_value(args, "--identifier"));
-    let positional = positional_args(args, &["-o", "--out-dir", "--out", "--id", "--identifier"]);
+    let force = has_flag(args, "--force") || has_flag(args, "-f");
+    let no_clobber = has_flag(args, "--no-clobber") && !force;
+    let positional = positional_args(args, &value_flags);
     let input = positional
         .first()
         .ok_or("geo requires `<model.bbmodel>` input path")?;
@@ -150,26 +157,34 @@ fn cmd_geo(args: &[String], json_mode: bool) -> Result<bool, String> {
         model.model_identifier = bbmodel::normalize_geo_identifier(&custom_id, &model.name);
     }
     let compiled = geo::compile_bedrock(&model);
-    let written = geo::write_compiled_to_dir(&compiled, &out_dir)?;
+    let written = geo::write_compiled_to_dir(&compiled, &out_dir, no_clobber)?;
+    let overwrote_any = !written.overwrote_files.is_empty();
 
     if json_mode {
         let mut obj = Json::object();
         obj.insert("ok", Json::Bool(true));
         obj.insert("stem", Json::String(compiled.stem));
         obj.insert("identifier", Json::String(model.model_identifier));
+        obj.insert("overwrote_existing", Json::Bool(overwrote_any));
         obj.insert(
             "files",
-            Json::Array(written.into_iter().map(Json::String).collect()),
+            Json::Array(written.files.into_iter().map(Json::String).collect()),
         );
         println!("{}", obj.stringify_pretty());
     } else {
+        let n_over = written.overwrote_files.len();
+        let note = if overwrote_any {
+            format!(" (overwrote {n_over} existing file(s))")
+        } else {
+            String::new()
+        };
         println!(
-            "Compiled {} -> {} file(s) in {}:",
+            "Compiled {} -> {} file(s) in {}{note}:",
             input.display(),
-            written.len(),
+            written.files.len(),
             out_dir.display()
         );
-        for f in &written {
+        for f in &written.files {
             println!("  - {f}");
         }
     }
@@ -177,20 +192,24 @@ fn cmd_geo(args: &[String], json_mode: bool) -> Result<bool, String> {
 }
 
 fn cmd_pack(args: &[String], json_mode: bool) -> Result<bool, String> {
+    let value_flags = ["-o", "--out", "--id", "--name", "--namespace", "--seed"];
+    let bool_flags = ["--json", "--force", "-f", "--no-clobber"];
+    validate_known_flags(args, &value_flags, &bool_flags)?;
+
     let out_file = flag_value(args, "-o")
         .or_else(|| flag_value(args, "--out"))
         .map(PathBuf::from)
         .ok_or("pack requires `-o <mob.mcaddon>`")?;
+    let force = has_flag(args, "--force") || has_flag(args, "-f");
+    let no_clobber = has_flag(args, "--no-clobber") && !force;
     let opts = PackOptions {
         mob_id: flag_value(args, "--id"),
         display_name: flag_value(args, "--name"),
         namespace: flag_value(args, "--namespace").unwrap_or_else(|| "custom".into()),
         seed: flag_value(args, "--seed"),
+        no_clobber,
     };
-    let positional = positional_args(
-        args,
-        &["-o", "--out", "--id", "--name", "--namespace", "--seed"],
-    );
+    let positional = positional_args(args, &value_flags);
     let input = positional
         .first()
         .ok_or("pack requires `<dir_or_bbmodel>` input path")?;
@@ -200,6 +219,7 @@ fn cmd_pack(args: &[String], json_mode: bool) -> Result<bool, String> {
         let mut obj = Json::object();
         obj.insert("ok", Json::Bool(true));
         obj.insert("output", Json::String(out_file.display().to_string()));
+        obj.insert("overwrote_existing", Json::Bool(res.overwrote_existing));
         obj.insert("mob_id", Json::String(res.mob_id));
         obj.insert("entity_identifier", Json::String(res.entity_identifier));
         obj.insert("rp_uuid", Json::String(res.rp_uuid));
@@ -208,8 +228,13 @@ fn cmd_pack(args: &[String], json_mode: bool) -> Result<bool, String> {
         obj.insert("size_bytes", Json::Number(res.size_bytes as f64));
         println!("{}", obj.stringify_pretty());
     } else {
+        let overwrite_note = if res.overwrote_existing {
+            ", overwrote existing file"
+        } else {
+            ""
+        };
         println!(
-            "Packed {} ({}, {} files, {} bytes, RP={}, BP={})",
+            "Packed {} ({}, {} files, {} bytes, RP={}, BP={}{overwrite_note})",
             out_file.display(),
             res.entity_identifier,
             res.archived_files,
@@ -222,10 +247,12 @@ fn cmd_pack(args: &[String], json_mode: bool) -> Result<bool, String> {
 }
 
 fn cmd_check(args: &[String], json_mode: bool) -> Result<bool, String> {
+    validate_known_flags(args, &[], &["--json"])?;
     let positional = positional_args(args, &[]);
     if positional.is_empty() {
         return Err(
-            "check requires at least one <.mcaddon | .geo.json | .animation.json> path".into(),
+            "check requires at least one <.mcaddon | .geo.json | .animation.json | .png> path"
+                .into(),
         );
     }
 
@@ -243,8 +270,14 @@ fn cmd_check(args: &[String], json_mode: bool) -> Result<bool, String> {
                 "[PASS] {} ({}, {} integrity checks passed)",
                 rep.target, rep.kind, rep.checks_passed
             );
+            for warn in &rep.warnings {
+                println!("       [WARN] {warn}");
+            }
         } else {
             println!("[FAIL] {} ({}):", rep.target, rep.kind);
+            for warn in &rep.warnings {
+                println!("       [WARN] {warn}");
+            }
             for err in &rep.errors {
                 println!("       - {err}");
             }
@@ -261,6 +294,40 @@ fn cmd_check(args: &[String], json_mode: bool) -> Result<bool, String> {
     }
 
     Ok(all_ok)
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn validate_known_flags(
+    args: &[String],
+    value_flags: &[&str],
+    bool_flags: &[&str],
+) -> Result<(), String> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if value_flags.contains(&arg) {
+            let Some(val) = args.get(i + 1) else {
+                return Err(format!("flag {arg} requires a value"));
+            };
+            if val.starts_with('-') {
+                return Err(format!("flag {arg} requires a value, got {val}"));
+            }
+            i += 2;
+            continue;
+        }
+        if bool_flags.contains(&arg) {
+            i += 1;
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(format!("unknown flag {arg:?} (run `bbtool --help`)"));
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -351,12 +418,7 @@ mod tests {
         assert_eq!(val.obb_overlaps.len(), 0);
 
         let compiled = geo::compile_bedrock(&model);
-        let mut geo_rep = check::CheckReport {
-            target: "mem.geo.json".into(),
-            kind: "bedrock_geo".into(),
-            checks_passed: 0,
-            errors: Vec::new(),
-        };
+        let mut geo_rep = check::CheckReport::new("mem.geo.json", "bedrock_geo");
         check::check_geo_doc(&compiled.geo_json, &mut geo_rep);
         assert!(geo_rep.ok(), "geo errors: {:?}", geo_rep.errors);
 
@@ -375,10 +437,40 @@ mod tests {
                 display_name: Some("Test Beetle".into()),
                 namespace: "custom".into(),
                 seed: Some("deterministic-seed".into()),
+                no_clobber: false,
             },
         )
         .unwrap();
         assert_eq!(pack_res.entity_identifier, "custom:test_beetle");
+        assert!(!pack_res.overwrote_existing);
+
+        // Second pack to same path reports overwrote_existing = true; --no-clobber refuses (F4)
+        let repack_res = pack::pack_mcaddon(
+            &bb_path,
+            &addon_path,
+            &PackOptions {
+                mob_id: None,
+                display_name: Some("Test Beetle".into()),
+                namespace: "custom".into(),
+                seed: Some("deterministic-seed".into()),
+                no_clobber: false,
+            },
+        )
+        .unwrap();
+        assert!(repack_res.overwrote_existing);
+
+        let clobber_err = pack::pack_mcaddon(
+            &bb_path,
+            &addon_path,
+            &PackOptions {
+                mob_id: None,
+                display_name: Some("Test Beetle".into()),
+                namespace: "custom".into(),
+                seed: Some("deterministic-seed".into()),
+                no_clobber: true,
+            },
+        );
+        assert!(clobber_err.is_err());
 
         let check_rep = check::check_path(&addon_path).unwrap();
         assert!(
@@ -387,6 +479,11 @@ mod tests {
             check_rep.errors
         );
         assert!(check_rep.checks_passed >= 10);
+        // Model had empty textures -> fallback 1-color PNG emits a non-fatal warning (F5)
+        assert!(
+            !check_rep.warnings.is_empty(),
+            "expected flat-texture warning on fallback PNG"
+        );
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
@@ -443,22 +540,12 @@ mod tests {
         assert_eq!(model.model_identifier, "geometry.forest_fox");
 
         let compiled = geo::compile_bedrock(&model);
-        let mut geo_rep = check::CheckReport {
-            target: "forest_fox.geo.json".into(),
-            kind: "bedrock_geo".into(),
-            checks_passed: 0,
-            errors: Vec::new(),
-        };
+        let mut geo_rep = check::CheckReport::new("forest_fox.geo.json", "bedrock_geo");
         check::check_geo_doc(&compiled.geo_json, &mut geo_rep);
         assert!(geo_rep.ok(), "bare geo errors: {:?}", geo_rep.errors);
 
         let anim_doc = compiled.animation_json.as_ref().expect("animation json");
-        let mut anim_rep = check::CheckReport {
-            target: "forest_fox.animation.json".into(),
-            kind: "bedrock_animation".into(),
-            checks_passed: 0,
-            errors: Vec::new(),
-        };
+        let mut anim_rep = check::CheckReport::new("fox.animation.json", "bedrock_animation");
         check::check_animation_doc(anim_doc, &mut anim_rep);
         assert!(anim_rep.ok(), "bare anim errors: {:?}", anim_rep.errors);
         assert!(
@@ -468,5 +555,70 @@ mod tests {
                 .is_some(),
             "expected normalized key animation.forest_fox.idle"
         );
+    }
+
+    #[test]
+    fn zero_volume_cube_and_cyclic_parent_fail_check_geo_doc() {
+        // Negative-control regression test for Usecheck F2:
+        // Exported `.geo.json` with `size: [0, 0, 0]` or cyclic bone parents must fail `bbtool check`.
+        let bad_geo = r#"{
+          "format_version": "1.12.0",
+          "minecraft:geometry": [
+            {
+              "description": {
+                "identifier": "geometry.stone_golem",
+                "texture_width": 64,
+                "texture_height": 64
+              },
+              "bones": [
+                {
+                  "name": "body",
+                  "parent": "chest",
+                  "pivot": [0, 0, 0],
+                  "cubes": [
+                    { "origin": [-4, 0, -4], "size": [0, 0, 0], "uv": [0, 0] }
+                  ]
+                },
+                {
+                  "name": "chest",
+                  "parent": "body",
+                  "pivot": [0, 8, 0]
+                }
+              ]
+            }
+          ]
+        }"#;
+
+        let doc = json::parse(bad_geo).unwrap();
+        let mut rep = check::CheckReport::new("bad.geo.json", "bedrock_geo");
+        check::check_geo_doc(&doc, &mut rep);
+        assert!(!rep.ok(), "expected [0,0,0] cube and cyclic parent to fail");
+        assert!(
+            rep.errors.iter().any(|e| e.contains("degenerate size")),
+            "expected degenerate size error, got {:?}",
+            rep.errors
+        );
+        assert!(
+            rep.errors.iter().any(|e| e.contains("cyclic parent")),
+            "expected cyclic parent error, got {:?}",
+            rep.errors
+        );
+    }
+
+    #[test]
+    fn multicolor_png_passes_without_flat_warning() {
+        // 2x1 RGBA PNG with 2 distinct opaque colors: ok() == true and zero warnings (Usecheck F5)
+        let two_color_png: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0xf4, 0x22, 0x7f, 0x8a, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0x38, 0x61, 0x64, 0xf4, 0xdf, 0x68, 0xcb, 0x9d, 0xff, 0x00, 0x13, 0x69,
+            0x04, 0xed, 0x5f, 0xc4, 0x29, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+            0xae, 0x42, 0x60, 0x82,
+        ];
+        let mut rep = check::CheckReport::new("two_color.png", "png_texture");
+        check::inspect_png_texture(two_color_png, "two_color.png", &mut rep);
+        assert!(rep.ok(), "errors: {:?}", rep.errors);
+        assert!(rep.warnings.is_empty(), "warnings: {:?}", rep.warnings);
     }
 }

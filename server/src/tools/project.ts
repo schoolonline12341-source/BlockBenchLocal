@@ -4,6 +4,7 @@ import { type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { forward, toToolResult, errorResult } from '../respond';
 import { call, isConnected, getPluginInfo } from '../bridge';
 import { headlessEnabled, windowCommand } from '../headless';
+import { pureHeadlessEnabled } from '../headless-engine';
 import { readOnly, mutating, destructive, registerGroup } from './shared';
 
 export function registerProjectTools(server: McpServer) {
@@ -13,7 +14,7 @@ export function registerProjectTools(server: McpServer) {
     inputSchema: {},
     annotations: readOnly,
   }, async () => {
-    if (!isConnected() && !headlessEnabled) {
+    if (!isConnected() && !headlessEnabled && !pureHeadlessEnabled) {
       return toToolResult({
         connected: false,
         help: 'Blockbench is not connected. Start Blockbench and make sure the "Blockbench MCP Bridge" plugin is installed and enabled (File > Plugins). It auto-connects within ~3 seconds.',
@@ -21,7 +22,11 @@ export function registerProjectTools(server: McpServer) {
     }
     try {
       const result = await call('get_status', {});
-      return toToolResult({ ...result, ...getPluginInfo(), headless: headlessEnabled || undefined });
+      return toToolResult({
+        ...result,
+        ...getPluginInfo(),
+        headless: (headlessEnabled || pureHeadlessEnabled) || undefined,
+      });
     } catch (err) {
       return errorResult(err);
     }

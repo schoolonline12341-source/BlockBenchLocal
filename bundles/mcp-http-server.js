@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! BlockBenchLocal 1.11.1-local.2 — All-in-One Frozen Blockbench 5.2.2 Studio + Streamable HTTP MCP Server
+/*! BlockBenchLocal 1.11.1-local.3 — All-in-One Frozen Blockbench 5.2.2 Studio + Streamable HTTP MCP Server
  * Base MCP Copyright (C) 2026 Renas Demirbas (GPL-3.0-or-later)
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Bundled third-party packages and their licenses: THIRD_PARTY_LICENSES.txt
@@ -26145,7 +26145,9 @@ async function executeHeadlessCommand(command, params = {}) {
 }
 
 // server/src/bridge.ts
-var PORT = Number(process.env.BB_BRIDGE_PORT || 8188);
+function getBridgePort() {
+  return Number(process.env.BB_BRIDGE_PORT || 8188);
+}
 var DEFAULT_TIMEOUT_MS = 3e4;
 var mode = "starting";
 var plugins = [];
@@ -26280,7 +26282,7 @@ function acceptBridgeSocket(socket) {
 function getBridgeStats() {
   return {
     mode,
-    bridge_port: PORT,
+    bridge_port: getBridgePort(),
     connected: isConnected(),
     plugin_windows: plugins.filter((p) => p.readyState === import_websocket.default.OPEN).length,
     relay_clients: clients.size,
@@ -26289,10 +26291,11 @@ function getBridgeStats() {
   };
 }
 function startHub() {
+  const port = getBridgePort();
   return new Promise((resolve) => {
     const wss = new import_websocket_server.default({
       host: "127.0.0.1",
-      port: PORT,
+      port,
       maxPayload: 64 * 1024 * 1024,
       verifyClient: ({ origin }) => {
         if (isAllowedOrigin(origin)) return true;
@@ -26302,7 +26305,7 @@ function startHub() {
     });
     wss.on("listening", () => {
       mode = "hub";
-      console.error(`[bridge] hub: WebSocket server listening on ws://127.0.0.1:${PORT}`);
+      console.error(`[bridge] hub: WebSocket server listening on ws://127.0.0.1:${port}`);
       resolve(true);
     });
     wss.on("error", (err) => {
@@ -26317,8 +26320,9 @@ function startHub() {
   });
 }
 function startClient() {
+  const port = getBridgePort();
   return new Promise((resolve) => {
-    const socket = new import_websocket.default(`ws://127.0.0.1:${PORT}/blockbench`);
+    const socket = new import_websocket.default(`ws://127.0.0.1:${port}/blockbench`);
     let settled = false;
     socket.on("open", () => {
       mode = "client";
@@ -34589,6 +34593,61 @@ var meshSelect = () => external_exports2.union([
     }).optional().describe('Vertices inside a slab (and faces fully inside it), e.g. {axis:"y", min: 10} = the top part')
   })
 ]);
+function strictifyZodType(schema) {
+  const anySchema = schema;
+  if (!anySchema || typeof anySchema !== "object" || anySchema._zod !== void 0) {
+    return schema;
+  }
+  const def = anySchema._def;
+  if (!def || typeof def.typeName !== "string") {
+    return schema;
+  }
+  const preserveDesc = (next) => typeof anySchema.description === "string" && next.description !== anySchema.description ? next.describe(anySchema.description) : next;
+  switch (def.typeName) {
+    case "ZodObject": {
+      const rawShape = typeof def.shape === "function" ? def.shape() : def.shape;
+      const strictShape = {};
+      for (const [k, v] of Object.entries(rawShape)) {
+        strictShape[k] = strictifyZodType(v);
+      }
+      return preserveDesc(external_exports2.object(strictShape).strict());
+    }
+    case "ZodArray":
+      return preserveDesc(new external_exports2.ZodArray({ ...def, type: strictifyZodType(def.type) }));
+    case "ZodOptional":
+      return preserveDesc(strictifyZodType(def.innerType).optional());
+    case "ZodNullable":
+      return preserveDesc(strictifyZodType(def.innerType).nullable());
+    case "ZodDefault":
+      return preserveDesc(new external_exports2.ZodDefault({ ...def, innerType: strictifyZodType(def.innerType) }));
+    case "ZodUnion":
+      return preserveDesc(new external_exports2.ZodUnion({ ...def, options: def.options.map((o) => strictifyZodType(o)) }));
+    case "ZodRecord":
+      return preserveDesc(new external_exports2.ZodRecord({ ...def, valueType: strictifyZodType(def.valueType) }));
+    default:
+      return schema;
+  }
+}
+function strictifyToolInputSchema(inputSchema) {
+  if (inputSchema === void 0 || inputSchema === null) {
+    return external_exports2.object({}).strict();
+  }
+  const anySchema = inputSchema;
+  if (typeof anySchema === "object" && anySchema._zod !== void 0) {
+    return inputSchema;
+  }
+  if (typeof anySchema === "object" && anySchema._def !== void 0) {
+    return strictifyZodType(anySchema);
+  }
+  if (typeof anySchema === "object") {
+    const strictShape = {};
+    for (const [k, v] of Object.entries(anySchema)) {
+      strictShape[k] = strictifyZodType(v);
+    }
+    return external_exports2.object(strictShape).strict();
+  }
+  return inputSchema;
+}
 function registerGroup(server, name, opts) {
   const shape = {};
   const lines = [];
@@ -34616,7 +34675,7 @@ ${lines.join("\n")}`,
     annotations: opts.annotations
   }, async ({ action, ...params }) => {
     const a = opts.actions[action];
-    const parsed = external_exports2.object({ ...a.inputSchema, ...a.sharedParams }).strict().safeParse(params);
+    const parsed = strictifyToolInputSchema({ ...a.inputSchema, ...a.sharedParams }).safeParse(params);
     if (!parsed.success) {
       const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "params"}: ${i.message}`).join("; ");
       return errorResult(new Error(`${name} action "${action}": ${issues}`));
@@ -34633,7 +34692,7 @@ function registerProjectTools(server) {
     inputSchema: {},
     annotations: readOnly
   }, async () => {
-    if (!isConnected() && !headlessEnabled) {
+    if (!isConnected() && !headlessEnabled && !pureHeadlessEnabled) {
       return toToolResult({
         connected: false,
         help: 'Blockbench is not connected. Start Blockbench and make sure the "Blockbench MCP Bridge" plugin is installed and enabled (File > Plugins). It auto-connects within ~3 seconds.'
@@ -34641,7 +34700,11 @@ function registerProjectTools(server) {
     }
     try {
       const result = await call("get_status", {});
-      return toToolResult({ ...result, ...getPluginInfo(), headless: headlessEnabled || void 0 });
+      return toToolResult({
+        ...result,
+        ...getPluginInfo(),
+        headless: headlessEnabled || pureHeadlessEnabled || void 0
+      });
     } catch (err) {
       return errorResult(err);
     }
@@ -36305,7 +36368,7 @@ function registerTools(server) {
 }
 
 // server/src/server-factory.ts
-var SERVER_VERSION = "1.11.1-local.2";
+var SERVER_VERSION = "1.11.1-local.3";
 var SERVER_INSTRUCTIONS = [
   "Blockbench modeling conventions (Minecraft-style):",
   "- Units: 1 unit = 1/16 block (a standard block is 16x16x16). Y is up; the ground plane is y=0.",
@@ -36332,6 +36395,20 @@ function createBlockbenchMcpServer() {
   }, {
     instructions: SERVER_INSTRUCTIONS
   });
+  const anyServer = server;
+  if (typeof anyServer.validateToolInput === "function") {
+    const origValidateToolInput = anyServer.validateToolInput.bind(server);
+    anyServer.validateToolInput = (tool, args, toolName) => origValidateToolInput(tool, args ?? {}, toolName);
+  }
+  const origRegisterTool = server.registerTool.bind(server);
+  server.registerTool = (name, config2, cb) => origRegisterTool(
+    name,
+    {
+      ...config2,
+      inputSchema: strictifyToolInputSchema(config2?.inputSchema)
+    },
+    cb
+  );
   registerTools(server);
   const unsubscribe = onExternalTools((tools) => syncExternalTools(server, tools));
   return { server, dispose: unsubscribe };
@@ -36361,9 +36438,78 @@ var DOCS_DIR = path2.join(ROOT, "docs");
 var OUTPUT_DIR = path2.resolve(process.env.BB_OUTPUT_DIR || path2.join(ROOT, "output"));
 fs2.mkdirSync(OUTPUT_DIR, { recursive: true });
 fs2.mkdirSync(path2.join(OUTPUT_DIR, "tmp"), { recursive: true });
-var HOST = (process.env.HOST || "127.0.0.1").trim();
-var PORT2 = Number(process.env.PORT || process.env.MCP_HTTP_PORT || 8080);
-var AUTH_TOKEN = process.env.MCP_AUTH_TOKEN || "";
+function parsePortValue(raw, source) {
+  const n = Number(raw);
+  if (!raw || !Number.isInteger(n) || n < 0 || n > 65535) {
+    console.error(`[studio] ERROR: Invalid port "${raw}" from ${source} (expected integer 0..65535).`);
+    process.exit(2);
+  }
+  return n;
+}
+function printStudioUsage() {
+  console.error([
+    `BlockBenchLocal Studio + Streamable-HTTP MCP Server (${SERVER_VERSION})`,
+    "",
+    "Usage:",
+    "  node bundles/mcp-http-server.js [--port <port>] [--host <addr>] [--token <secret>] [--bridge-port <port>]",
+    "",
+    "Options:",
+    "  -p, --port <port>        HTTP port to listen on (default: PORT, MCP_HTTP_PORT, or 8080)",
+    "      --host <addr>        Bind address (default: HOST or 127.0.0.1; non-loopback requires --token / MCP_AUTH_TOKEN)",
+    "      --token <secret>     Bearer token required on /mcp (overrides MCP_AUTH_TOKEN)",
+    "      --bridge-port <port> Local WebSocket bridge port for Desktop/Relay (overrides BB_BRIDGE_PORT, default: 8188)",
+    "  -h, --help               Show this help message and exit"
+  ].join("\n"));
+}
+function parseStudioCli(argv) {
+  let host = (process.env.HOST || "127.0.0.1").trim();
+  const envPortRaw = process.env.PORT || process.env.MCP_HTTP_PORT;
+  let port = envPortRaw !== void 0 && envPortRaw !== "" ? parsePortValue(envPortRaw, process.env.PORT ? "PORT" : "MCP_HTTP_PORT") : 8080;
+  let authToken = process.env.MCP_AUTH_TOKEN || "";
+  let bridgePort;
+  const takeValue = (idx, flag) => {
+    const val = argv[idx + 1];
+    if (val === void 0 || val.startsWith("-")) {
+      console.error(`[studio] ERROR: Flag ${flag} requires a value. Run with --help for usage.`);
+      process.exit(2);
+    }
+    return val;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      printStudioUsage();
+      process.exit(0);
+    } else if (arg === "--port" || arg === "-p") {
+      port = parsePortValue(takeValue(i++, arg), arg);
+    } else if (arg.startsWith("--port=")) {
+      port = parsePortValue(arg.slice("--port=".length), "--port");
+    } else if (arg === "--host") {
+      host = takeValue(i++, arg).trim();
+    } else if (arg.startsWith("--host=")) {
+      host = arg.slice("--host=".length).trim();
+    } else if (arg === "--token") {
+      authToken = takeValue(i++, arg);
+    } else if (arg.startsWith("--token=")) {
+      authToken = arg.slice("--token=".length);
+    } else if (arg === "--bridge-port") {
+      bridgePort = parsePortValue(takeValue(i++, arg), arg);
+    } else if (arg.startsWith("--bridge-port=")) {
+      bridgePort = parsePortValue(arg.slice("--bridge-port=".length), "--bridge-port");
+    } else {
+      console.error(`[studio] ERROR: Unknown CLI argument "${arg}". Run with --help for supported flags (--port, --host, --token, --bridge-port).`);
+      process.exit(2);
+    }
+  }
+  return { host, port, authToken, bridgePort };
+}
+var CLI = parseStudioCli(process.argv.slice(2));
+if (CLI.bridgePort !== void 0) {
+  process.env.BB_BRIDGE_PORT = String(CLI.bridgePort);
+}
+var HOST = CLI.host;
+var PORT = CLI.port;
+var AUTH_TOKEN = CLI.authToken;
 var AUDIT_LOG = process.env.MCP_AUDIT_LOG || "";
 function isLoopbackHost(host) {
   const h = host.toLowerCase().replace(/^\[|\]$/g, "");
@@ -36700,7 +36846,7 @@ async function runZombieDemoBuild() {
   return { ok: true, model: "zombie_demo", exported: ["zombie_demo.bbmodel", "zombie_demo.geo.json", "zombie_demo.animation.json"] };
 }
 function renderDashboardHtml(req) {
-  const host = req.headers.host || `127.0.0.1:${PORT2}`;
+  const host = req.headers.host || `127.0.0.1:${PORT}`;
   const proto = req.headers["x-forwarded-proto"]?.split(",")[0] || "http";
   const baseUrl = `${proto}://${host}`;
   const stats = getBridgeStats();
@@ -37075,14 +37221,26 @@ async function main() {
     process.exit(1);
   }
   await startBridge();
-  httpServer.listen(PORT2, HOST, () => {
+  httpServer.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(
+        `[studio] ERROR: Port ${PORT} on ${HOST} is already in use (EADDRINUSE). Pass --port <port> or set MCP_HTTP_PORT=<port>.`
+      );
+    } else {
+      console.error(`[studio] ERROR: Failed to listen on ${HOST}:${PORT}: ${err.message}`);
+    }
+    process.exit(1);
+  });
+  httpServer.listen(PORT, HOST, () => {
+    const addr = httpServer.address();
+    const boundPort = typeof addr === "object" && addr ? addr.port : PORT;
     const displayHost = HOST === "0.0.0.0" ? "127.0.0.1" : HOST;
-    console.error(`[studio] BlockBenchLocal Studio (Frozen Blockbench 5.2.2) listening on http://${HOST}:${PORT2}`);
-    console.error(`[studio]   \u2022 Blockbench 5.2.2 Studio : http://${displayHost}:${PORT2}/`);
-    console.error(`[studio]   \u2022 Control Center & Config : http://${displayHost}:${PORT2}/dashboard`);
-    console.error(`[studio]   \u2022 Streamable HTTP MCP     : http://${displayHost}:${PORT2}/mcp`);
-    console.error(`[studio]   \u2022 AI Manifest (/llms.txt) : http://${displayHost}:${PORT2}/llms.txt`);
-    console.error(`[studio]   \u2022 3D Mob Viewer           : http://${displayHost}:${PORT2}/viewer`);
+    console.error(`[studio] BlockBenchLocal Studio (Frozen Blockbench 5.2.2) listening on http://${HOST}:${boundPort}`);
+    console.error(`[studio]   \u2022 Blockbench 5.2.2 Studio : http://${displayHost}:${boundPort}/`);
+    console.error(`[studio]   \u2022 Control Center & Config : http://${displayHost}:${boundPort}/dashboard`);
+    console.error(`[studio]   \u2022 Streamable HTTP MCP     : http://${displayHost}:${boundPort}/mcp`);
+    console.error(`[studio]   \u2022 AI Manifest (/llms.txt) : http://${displayHost}:${boundPort}/llms.txt`);
+    console.error(`[studio]   \u2022 3D Mob Viewer           : http://${displayHost}:${boundPort}/viewer`);
   });
 }
 main().catch((err) => {

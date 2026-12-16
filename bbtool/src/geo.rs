@@ -36,35 +36,77 @@ pub fn compile_bedrock(model: &BbModel) -> CompiledBedrock {
     }
 }
 
+pub struct WrittenGeoFiles {
+    pub files: Vec<String>,
+    pub overwrote_files: Vec<String>,
+}
+
 pub fn write_compiled_to_dir(
     compiled: &CompiledBedrock,
     out_dir: &Path,
-) -> Result<Vec<String>, String> {
+    no_clobber: bool,
+) -> Result<WrittenGeoFiles, String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
     let mut written = Vec::new();
+    let mut overwrote = Vec::new();
 
     let geo_path = out_dir.join(format!("{}.geo.json", compiled.stem));
-    fs::write(
-        &geo_path,
-        format!("{}\n", compiled.geo_json.stringify_pretty()),
-    )
-    .map_err(|e| format!("write {}: {e}", geo_path.display()))?;
+    let anim_target = compiled
+        .animation_json
+        .as_ref()
+        .map(|a| (out_dir.join(format!("{}.animation.json", compiled.stem)), a));
+    let png_target = compiled
+        .png_bytes
+        .as_ref()
+        .map(|p| (out_dir.join(format!("{}.png", compiled.stem)), p));
+
+    if no_clobber {
+        for cand in [
+            Some(&geo_path),
+            anim_target.as_ref().map(|(p, _)| p),
+            png_target.as_ref().map(|(p, _)| p),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if cand.exists() {
+                return Err(format!(
+                    "refusing to overwrite existing {} (--no-clobber is set)",
+                    cand.display()
+                ));
+            }
+        }
+    }
+
+    if geo_path.exists() {
+        overwrote.push(geo_path.display().to_string());
+    }
+    let geo_text = format!("{}\n", compiled.geo_json.stringify_pretty());
+    fs::write(&geo_path, geo_text).map_err(|e| format!("write {}: {e}", geo_path.display()))?;
     written.push(geo_path.display().to_string());
 
-    if let Some(anim) = &compiled.animation_json {
-        let anim_path = out_dir.join(format!("{}.animation.json", compiled.stem));
-        fs::write(&anim_path, format!("{}\n", anim.stringify_pretty()))
+    if let Some((anim_path, anim)) = anim_target {
+        if anim_path.exists() {
+            overwrote.push(anim_path.display().to_string());
+        }
+        let anim_text = format!("{}\n", anim.stringify_pretty());
+        fs::write(&anim_path, anim_text)
             .map_err(|e| format!("write {}: {e}", anim_path.display()))?;
         written.push(anim_path.display().to_string());
     }
 
-    if let Some(png) = &compiled.png_bytes {
-        let png_path = out_dir.join(format!("{}.png", compiled.stem));
+    if let Some((png_path, png)) = png_target {
+        if png_path.exists() {
+            overwrote.push(png_path.display().to_string());
+        }
         fs::write(&png_path, png).map_err(|e| format!("write {}: {e}", png_path.display()))?;
         written.push(png_path.display().to_string());
     }
 
-    Ok(written)
+    Ok(WrittenGeoFiles {
+        files: written,
+        overwrote_files: overwrote,
+    })
 }
 
 pub fn build_geo_json(model: &BbModel) -> Json {

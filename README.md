@@ -25,7 +25,7 @@ node scripts/call-tool.mjs --list
 node scripts/call-tool.mjs create_project '{"name":"frost_wolf","format":"bedrock"}'
 node scripts/call-tool.mjs add_groups '{"groups":[{"name":"root","origin":[0,0,0]},{"name":"body","parent":"root","origin":[0,8,0]}]}'
 node scripts/call-tool.mjs add_cubes '{"cubes":[{"name":"torso","parent":"body","from":[-3,5,-6],"to":[3,11,6]}]}'
-node scripts/call-tool.mjs generate_texture_template '{"name":"frost_wolf_tex","apply":true}'
+node scripts/call-tool.mjs generate_texture_template '{"name":"frost_wolf_tex","rearrange_uv":true}'
 node scripts/call-tool.mjs paint_faces '{"targets":[{"element":"torso","faces":"all","color":"#63b3ed"}]}'
 node scripts/call-tool.mjs validate_model '{}'
 node scripts/call-tool.mjs project_file '{"action":"save","path":"output/frost_wolf.bbmodel"}'

@@ -83,39 +83,7 @@ jobs:
           run_check "cargo-build" cargo +stable build --release --offline
 
           if [ -x ./target/release/bbtool ]; then
-            run_check "bbtool-e2e" bash -ec '
-              BIN="./target/release/bbtool"
-              mkdir -p /tmp/bbtool-ci
-
-              # Validate, compile (geo), and cross-check ALL 9 .bbmodel files
-              # (including Blockbench 5.x examples with bare model_identifier & bare animation names!)
-              for m in ../output/mobs/*.bbmodel ../examples/*.bbmodel; do
-                stem="$(basename "$m" .bbmodel)"
-                sub="/tmp/bbtool-ci/${stem}"
-                echo "=== E2E: $m -> $sub ==="
-                "$BIN" validate "$m" --json >/dev/null
-                "$BIN" geo "$m" -o "$sub"
-                "$BIN" check "${sub}/${stem}.geo.json"
-                python3 ../mobkit/validate_bedrock.py "${sub}/${stem}.geo.json"
-                if [ -f "${sub}/${stem}.animation.json" ]; then
-                  "$BIN" check "${sub}/${stem}.animation.json"
-                  python3 ../mobkit/validate_bedrock.py "${sub}/${stem}.animation.json"
-                fi
-              done
-
-              # Package both a mobkit model AND bare-identifier forest_fox.bbmodel into .mcaddon
-              for pair in "../output/mobs/frost_golem.bbmodel:ci_golem:CI Frost Golem" "../examples/forest_fox.bbmodel:forest_fox:Forest Fox"; do
-                IFS=":" read -r src id name <<< "$pair"
-                out_addon="/tmp/bbtool-ci/${id}.mcaddon"
-                "$BIN" pack "$src" --id "$id" --name "$name" --seed ci-v1 -o "$out_addon"
-                "$BIN" check "$out_addon"
-                python3 ../mobkit/check_addon.py "$out_addon"
-              done
-
-              for a in ../output/addons/*.mcaddon; do
-                "$BIN" check "$a"
-              done
-            '
+            run_check "bbtool-e2e" bash ../scripts/verify_bbtool_e2e.sh ./target/release/bbtool
           fi
 
           exit $FAIL
