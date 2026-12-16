@@ -1,0 +1,15 @@
+{
+  "name": "BlockBenchLocal 5.2.2 + MCP Studio",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
+  "forwardPorts": [8080, 8188],
+  "portsAttributes": {
+    "8080": {
+      "label": "Blockbench 5.2.2 Studio + Streamable HTTP MCP",
+      "onAutoForward": "openBrowser"
+    },
+    "8188": {
+      "label": "Blockbench Desktop WebSocket Bridge"
+    }
+  },
+  "postStartCommand": "nohup node bundles/mcp-http-server.js > /tmp/bb-studio.log 2>&1 &"
+}

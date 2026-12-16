@@ -1,0 +1,37 @@
+# BlockBenchLocal — Machine-Readable AI Manifest (llms.txt)
+
+> Independent, version-locked Blockbench `5.2.2` + 75-tool MCP Suite + Zero-GUI Pure-Headless AI Engine + Zero-Dependency Rust `bbtool` Model Doctor + MobKit + Offline 3D Viewer.
+
+## Fastest Way for an AI Agent to Use This Repository (Zero GUI Required)
+
+```bash
+# 1. List all 75 MCP tools (works out of the box — pre-built bundles in bundles/, no npm install needed)
+node scripts/call-tool.mjs --list
+
+# 2. Build, texture, animate, validate & export a model headlessly from the shell
+node scripts/call-tool.mjs create_project '{"name":"crystal_fox","format":"bedrock","texture_width":64,"texture_height":64}'
+node scripts/call-tool.mjs add_groups '{"groups":[{"name":"root","origin":[0,0,0]},{"name":"body","parent":"root","origin":[0,6,0]},{"name":"head","parent":"body","origin":[0,8,-5]}]}'
+node scripts/call-tool.mjs add_cubes '{"cubes":[{"name":"torso","parent":"body","from":[-3,4,-5],"to":[3,9,5]},{"name":"skull","parent":"head","from":[-3.5,6,-10],"to":[3.5,11,-5]}]}'
+node scripts/call-tool.mjs generate_texture_template '{"name":"crystal_fox_tex","apply":true}'
+node scripts/call-tool.mjs paint_faces '{"targets":[{"element":"torso","faces":"all","color":"#38b2ac"},{"element":"skull","faces":"all","color":"#81e6d9"}]}'
+node scripts/call-tool.mjs create_animation '{"name":"animation.crystal_fox.idle","length":2.0,"loop":"loop"}'
+node scripts/call-tool.mjs set_keyframes '{"animation":"animation.crystal_fox.idle","bones":[{"bone":"head","channel":"rotation","keyframes":[{"time":0.0,"values":[0,-5,0]},{"time":1.0,"values":[0,5,0]},{"time":2.0,"values":[0,-5,0]}]}]}'
+node scripts/call-tool.mjs validate_model '{}'
+node scripts/call-tool.mjs project_file '{"action":"save","path":"output/crystal_fox.bbmodel"}'
+node scripts/call-tool.mjs project_file '{"action":"export","format":"bedrock_geo","path":"output/crystal_fox.geo.json"}'
+node scripts/call-tool.mjs project_file '{"action":"export_animations","path":"output/crystal_fox.animation.json"}'
+```
+
+## Four Operating Modes
+
+1. **Zero-GUI CLI (`scripts/call-tool.mjs`)**: Runs MCP tools directly in a terminal. Relays to a live Blockbench Studio/Desktop window if connected on `127.0.0.1:8188`, or runs in the built-in Pure-Node Headless Engine (`server/src/headless-engine.ts`) persisting state in `output/.headless-session.json`.
+2. **Stdio MCP Server (`bundles/mcp-server.js`)**: Standard MCP server for Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, and OpenAI/Anthropic SDKs. Set `BB_PURE_HEADLESS=1` when running in headless cloud/CI containers without a browser.
+3. **Self-Hosted Frozen Blockbench `5.2.2` Studio + Streamable HTTP MCP (`bundles/mcp-http-server.js`)**: Binds to `127.0.0.1:8080` by default (`/` WebGL Studio, `/mcp` Streamable HTTP MCP, `/viewer` 3D Viewer, `/dashboard` Config Hub). Refuses non-loopback binds unless `MCP_AUTH_TOKEN` is set.
+4. **Rust Model Doctor (`bbtool/`)**: Zero-dependency safe Rust crate (`validate`, `geo`, `pack`, `check`) for 15-axis 3D OBB SAT overlap validation, deterministic `.bbmodel` -> `.geo.json`/`.animation.json`/`.png` compilation, `.mcaddon` packaging, and cross-pack integrity verification.
+
+## Key Documentation & Entrypoints
+
+- [AI Quickstart](AI_QUICKSTART.md): Step-by-step recipes for AI agents (CLI, Stdio MCP, HTTP MCP, Batch JSON, MobKit, and Rust `bbtool`).
+- [Agent Modeling Playbook](AGENTS.md): Coordinate conventions (`1u = 1/16 block`, facing `-Z` north, ZYX rotations, bone pivots, UV & painting order).
+- [Rust Headless Tooling](bbtool/README.md): `bbtool validate`, `bbtool geo`, `bbtool pack`, `bbtool check`.
+- [Security & Version-Pin Upgrade Policy](SECURITY.md): Loopback posture, `MCP_AUTH_TOKEN`, WebSocket origin checks, and `scripts/check_blockbench_release.mjs`.

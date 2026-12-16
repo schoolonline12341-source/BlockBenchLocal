@@ -1,0 +1,56 @@
+{
+  "id": "zombie",
+  "name": "Mossy Zombie",
+  "geometry_identifier": "geometry.zombie",
+  "texture_size": 64,
+  "default_color": "#588247",
+  "bones": [
+    { "name": "root", "origin": [0, 0, 0] },
+    { "name": "waist", "parent": "root", "origin": [0, 12, 0] },
+    { "name": "body", "parent": "waist", "origin": [0, 24, 0] },
+    { "name": "head", "parent": "body", "origin": [0, 24, 0] },
+    { "name": "left_arm", "parent": "body", "origin": [5, 22, 0], "rotation": [85, 0, 0] },
+    { "name": "right_arm", "parent": "body", "origin": [-5, 22, 0], "rotation": [85, 0, 0] },
+    { "name": "left_leg", "parent": "root", "origin": [1.9, 12, 0] },
+    { "name": "right_leg", "parent": "root", "origin": [-1.9, 12, 0] }
+  ],
+  "cubes": [
+    {
+      "name": "head_cube",
+      "parent": "head",
+      "from": [-4, 24, -4],
+      "to": [4, 32, 4],
+      "color": "#5a8648",
+      "north_pixels": [
+        { "x": 1, "y": 4, "w": 2, "h": 1, "color": "#1a2418" },
+        { "x": 5, "y": 4, "w": 2, "h": 1, "color": "#1a2418" },
+        { "x": 2, "y": 6, "w": 4, "h": 1, "color": "#2b3b28" }
+      ]
+    },
+    { "name": "torso_cube", "parent": "body", "from": [-4, 12, -2], "to": [4, 24, 2], "color": "#288b9b" },
+    { "name": "left_arm_cube", "parent": "left_arm", "from": [4, 12, -2], "to": [8, 24, 2], "color": "#527a41", "mirror": true },
+    { "name": "right_arm_cube", "parent": "right_arm", "from": [-8, 12, -2], "to": [-4, 24, 2], "color": "#527a41" },
+    { "name": "left_leg_cube", "parent": "left_leg", "from": [-0.1, 0, -2], "to": [3.9, 12, 2], "color": "#3d357b", "mirror": true },
+    { "name": "right_leg_cube", "parent": "right_leg", "from": [-3.9, 0, -2], "to": [0.1, 12, 2], "color": "#3d357b" }
+  ],
+  "animations": {
+    "idle": {
+      "loop": true,
+      "length": 2.0,
+      "bones": {
+        "head": { "rotation": { "0.0": [0, -4, 0], "1.0": [3, 4, 2], "2.0": [0, -4, 0] } },
+        "left_arm": { "rotation": { "0.0": [0, 0, -3], "1.0": [5, 0, 3], "2.0": [0, 0, -3] } },
+        "right_arm": { "rotation": { "0.0": [0, 0, 3], "1.0": [5, 0, -3], "2.0": [0, 0, 3] } }
+      }
+    },
+    "walk": {
+      "loop": true,
+      "length": 1.0,
+      "bones": {
+        "left_leg": { "rotation": { "0.0": [30, 0, 0], "0.5": [-30, 0, 0], "1.0": [30, 0, 0] } },
+        "right_leg": { "rotation": { "0.0": [-30, 0, 0], "0.5": [30, 0, 0], "1.0": [-30, 0, 0] } },
+        "body": { "rotation": { "0.0": [0, -3, 1], "0.5": [0, 3, -1], "1.0": [0, -3, 1] } }
+      }
+    }
+  }
+}

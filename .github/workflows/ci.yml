@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  node-and-python:
+    name: TypeScript, Reproducible Bundles, Security & Python MobKit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Strict TypeScript check (strict + noImplicitAny)
+        run: npm run typecheck
+
+      - name: Rebuild release bundles & verify zero drift in bundles/
+        run: |
+          npm run build:release
+          git diff --exit-code bundles/ THIRD_PARTY_LICENSES.txt
+
+      - name: Run all 8 automated verification suites
+        run: npm test
+
+  rust-bbtool:
+    name: Rust Headless Model Doctor (bbtool)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bbtool
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format, Clippy (-D warnings), Unit Tests, Release Build & CLI E2E
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set +e
+          FAIL=0
+          run_check() {
+            local label="$1"
+            shift
+            echo "=== $label ==="
+            local out
+            out="$("$@" 2>&1)"
+            local rc=$?
+            echo "$out"
+            if [ $rc -ne 0 ]; then
+              local esc="${out//'%'/'%25'}"
+              esc="${esc//$'\r'/''}"
+              esc="${esc//$'\n'/'%0A'}"
+              echo "::error title=${label}::${esc:0:3500}"
+              FAIL=1
+            fi
+          }
+
+          run_check "rustfmt" cargo fmt --all -- --check
+          run_check "clippy" cargo clippy --all-targets --offline -- -D warnings
+          run_check "cargo-test" cargo test --offline
+          run_check "cargo-build" cargo build --release --offline
+
+          if [ -x ./target/release/bbtool ]; then
+            run_check "bbtool-e2e" bash -ec '
+              BIN="./target/release/bbtool"
+              for m in ../output/mobs/*.bbmodel ../examples/*.bbmodel; do
+                echo "Validating $m"
+                "$BIN" validate "$m" --json >/dev/null
+              done
+              mkdir -p /tmp/bbtool-ci
+              "$BIN" geo ../output/mobs/frost_golem.bbmodel -o /tmp/bbtool-ci
+              python3 ../mobkit/validate_bedrock.py \
+                /tmp/bbtool-ci/frost_golem.geo.json \
+                /tmp/bbtool-ci/frost_golem.animation.json
+              "$BIN" pack ../output/mobs/frost_golem.bbmodel \
+                --id ci_golem \
+                --name "CI Frost Golem" \
+                -o /tmp/bbtool-ci/ci_golem.mcaddon
+              "$BIN" check /tmp/bbtool-ci/ci_golem.mcaddon
+              python3 ../mobkit/check_addon.py /tmp/bbtool-ci/ci_golem.mcaddon
+              for a in ../output/addons/*.mcaddon; do
+                "$BIN" check "$a"
+              done
+            '
+          fi
+
+          exit $FAIL
