@@ -344,6 +344,7 @@ export function registerOutlinerTools(server: McpServer) {
         inflate: z.number().optional(),
         visibility: z.boolean().optional(),
         shade: z.boolean().optional(),
+        rescale: z.boolean().optional().describe('Java block: rescale rotated cube to keep size'),
         box_uv: z.boolean().optional(),
         uv_offset: vec2().optional(),
         mirror_uv: z.boolean().optional(),

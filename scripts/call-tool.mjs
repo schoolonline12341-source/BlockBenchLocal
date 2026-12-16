@@ -138,7 +138,7 @@ try {
   await rpc('initialize', {
     protocolVersion: '2025-06-18',
     capabilities: {},
-    clientInfo: { name: 'blockbench-call-cli', version: '1.11.1-local.6' },
+    clientInfo: { name: 'blockbench-call-cli', version: '1.11.1-local.7' },
   });
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
 
