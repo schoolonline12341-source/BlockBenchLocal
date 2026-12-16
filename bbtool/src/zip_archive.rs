@@ -291,7 +291,10 @@ pub fn inflate_zlib(data: &[u8], expected_cap: usize) -> Result<Vec<u8>, String>
     let cmf = data[0];
     let flg = data[1];
     if (cmf & 0x0f) != 8 {
-        return Err(format!("unsupported zlib compression method {}", cmf & 0x0f));
+        return Err(format!(
+            "unsupported zlib compression method {}",
+            cmf & 0x0f
+        ));
     }
     if ((u16::from(cmf) << 8) | u16::from(flg)) % 31 != 0 {
         return Err("invalid zlib header FCHECK checksum".into());

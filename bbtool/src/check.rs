@@ -836,7 +836,9 @@ fn count_png_visible_colors(bytes: &[u8], w_u32: u32, h_u32: u32) -> Result<Opti
         let len = u32::from_be_bytes(hdr) as usize;
         let ctype = &bytes[pos + 4..pos + 8];
         let data_start = pos + 8;
-        let data_end = data_start.checked_add(len).ok_or("PNG chunk length overflow")?;
+        let data_end = data_start
+            .checked_add(len)
+            .ok_or("PNG chunk length overflow")?;
         if data_end + 4 > bytes.len() {
             return Err("truncated PNG chunk".into());
         }
@@ -878,9 +880,14 @@ fn count_png_visible_colors(bytes: &[u8], w_u32: u32, h_u32: u32) -> Result<Opti
         return Ok(None);
     }
     let stride = w.checked_mul(bpp).ok_or("PNG stride overflow")?;
-    let needed = h.checked_mul(1 + stride).ok_or("PNG scanline size overflow")?;
+    let needed = h
+        .checked_mul(1 + stride)
+        .ok_or("PNG scanline size overflow")?;
     if inflated.len() < needed {
-        return Err(format!("truncated PNG scanlines ({} < {needed})", inflated.len()));
+        return Err(format!(
+            "truncated PNG scanlines ({} < {needed})",
+            inflated.len()
+        ));
     }
 
     let mut prev = vec![0u8; stride];
