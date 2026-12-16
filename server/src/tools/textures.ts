@@ -2,10 +2,10 @@
 import { z } from 'zod';
 import { type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { forward } from '../respond';
-import { vec2, readOnly, mutating, destructive, anyFace, layerBlendModes, layerParam } from './shared';
+import { vec2, readOnly, mutating, destructive, anyFace, layerBlendModes, layerParam, registerStrictTool } from './shared';
 
 export function registerTextureTools(server: McpServer) {
-  server.registerTool('create_texture', {
+  registerStrictTool(server, 'create_texture', {
     title: 'Create texture',
     description: 'Create a texture: blank, solid color, or from base64 PNG data. In bedrock formats one texture is shared by the whole model. WARNING: without "fill_color" or "data" the texture is FULLY TRANSPARENT — applying it makes the model render invisible (blank screenshots); the result reports visible_pixels and warns when that happens. TIP: for a fresh model, generate_texture_template is usually better — it lays out all element UVs automatically.',
     inputSchema: {
@@ -23,7 +23,7 @@ export function registerTextureTools(server: McpServer) {
     annotations: mutating,
   }, forward('create_texture'));
 
-  server.registerTool('generate_texture_template', {
+  registerStrictTool(server, 'generate_texture_template', {
     title: 'Generate texture template',
     description: 'Auto-generate a texture with all element UVs laid out (like Blockbench "Create Template"). Re-arranges element UVs onto the new texture — do this AFTER modeling, BEFORE painting. Then use paint_texture with face targets.',
     inputSchema: {
@@ -38,21 +38,21 @@ export function registerTextureTools(server: McpServer) {
     annotations: mutating,
   }, forward('generate_texture_template', 45_000));
 
-  server.registerTool('list_textures', {
+  registerStrictTool(server, 'list_textures', {
     title: 'List textures',
     description: 'List all textures with sizes, UV sizes and flags.',
     inputSchema: {},
     annotations: readOnly,
   }, forward('list_textures'));
 
-  server.registerTool('delete_texture', {
+  registerStrictTool(server, 'delete_texture', {
     title: 'Delete texture',
     description: 'Remove a texture from the project (undoable). In single-texture formats the remaining first texture becomes the model texture again.',
     inputSchema: { id: z.string().describe('Texture name/uuid') },
     annotations: destructive,
   }, forward('delete_texture'));
 
-  server.registerTool('get_texture', {
+  registerStrictTool(server, 'get_texture', {
     title: 'View texture (whole atlas or one face)',
     description: 'Return the texture image (PNG) so you can see it. Pixel-art textures are upscaled crisply.\n\nZOOM IN: pass "element" (cube, GROUP, or "*" for the whole model) to crop the atlas to just that element\'s UV region and scale it UP to max_size — the way to actually read one face\'s pixels instead of squinting at a 256x256 atlas. Add "face" for a single face ("north"/"up"/...) or "faces" for several, and "padding" to include surrounding UV context. The result reports the pixel region and each matched face\'s rect, so you know what you are looking at. If the selected faces span several textures it says so — pass "id" to pick one.',
     inputSchema: {
@@ -67,7 +67,7 @@ export function registerTextureTools(server: McpServer) {
     annotations: readOnly,
   }, forward('get_texture'));
 
-  server.registerTool('texture_layers', {
+  registerStrictTool(server, 'texture_layers', {
     title: 'Texture layers & layer groups',
     description: 'List and edit a texture\'s layers — Photoshop-style stacking with opacity, blend modes and (Blockbench 5.2) layer GROUPS. Without "ops" it just lists the layers (bottom → top). Ops run in order, as one undo step:\n- enable: turn layers on (the current image becomes the base layer)\n- add_layer {name, parent?, above?/below?, fill_color?, opacity?, blend_mode?, visible?}\n- add_group {name, parent?, layers?: [names to move in]} (5.2+)\n- update {layer, name?, opacity?, blend_mode?, visible?, parent? ("root" to take out of a group), offset?, above?/below?} — works on groups too (visibility/name/parent)\n- delete {layer} — a group takes its contents with it\n- merge_down {layer}, ungroup {layer} (5.2+), select {layer} (the active layer Blockbench\'s brushes use)\n- disable: flatten everything into one image\nOpacity is 0-1. Paint into a layer with paint_texture / paint_faces "layer"; view one with get_texture "layer".',
     inputSchema: {
@@ -90,7 +90,7 @@ export function registerTextureTools(server: McpServer) {
     annotations: mutating,
   }, forward('texture_layers'));
 
-  server.registerTool('import_texture', {
+  registerStrictTool(server, 'import_texture', {
     title: 'Import texture file',
     description: 'Import an image file from disk as a texture.',
     inputSchema: {
@@ -100,7 +100,7 @@ export function registerTextureTools(server: McpServer) {
     annotations: mutating,
   }, forward('import_texture'));
 
-  server.registerTool('apply_texture', {
+  registerStrictTool(server, 'apply_texture', {
     title: 'Apply texture',
     description: 'Assign a texture to element faces. Without "elements": applies to all elements (mode "blank" = only untextured faces).',
     inputSchema: {
@@ -111,7 +111,7 @@ export function registerTextureTools(server: McpServer) {
     annotations: mutating,
   }, forward('apply_texture'));
 
-  server.registerTool('paint_texture', {
+  registerStrictTool(server, 'paint_texture', {
     title: 'Paint texture',
     description: 'Draw on a texture with declarative ops (batched in one call, one undo step). Pass "layer" to paint into a separate texture layer (created if missing). Op types: "pixel" {pixels: [[x,y],...]}, "line" {from, to, thickness?}, "rect" {from, to, filled?, thickness?}, "ellipse" {center, radius: [rx,ry], filled?}, "fill" (bucket) {at, tolerance?}, "gradient" (see "stops" and "space"), "clear" {from, to}, "jagged_edge" (pixel-art fur teeth along one rect edge — mode "erase" cuts the silhouette into transparency for fur planes, mode "color" draws colored teeth), "noise" (seeded speckle of color/color2; with no target and no from/to it covers the WHOLE bitmap), "strands" (seeded fur dashes whose count and length scale with the target rect, so one op reads right on a small paw and a big flank). Every op takes "color" (CSS string) and "opacity" (0-1).\n\nTARGETING: "target": {element, face} paints one cube face; "target": {element, faces: "all" | ["north",...]} paints many, and "element" may be a GROUP (recurses into every cube in it) — one op then expands to one op per face. Targeted ops use NORMALIZED 0-1 coordinates (an ellipse radius too) mapped onto each face\'s UV rect; untargeted ops use absolute BITMAP pixels.\n\nSHADING ACROSS CUBES: a face-local gradient restarts on every cube, which makes a limb built from several cubes look banded. Pass "space": "world" on a gradient (with a face target) to position the stops along the MODEL\'s Y extent instead, so neighbouring cubes continue the same ramp seamlessly. For plain solid faces prefer paint_faces. Verify with get_texture, uv action "inspect" or capture_screenshot.',
     inputSchema: {
@@ -160,7 +160,7 @@ export function registerTextureTools(server: McpServer) {
     annotations: mutating,
   }, forward('paint_texture'));
 
-  server.registerTool('paint_faces', {
+  registerStrictTool(server, 'paint_faces', {
     title: 'Paint faces solid colors',
     description: 'Fill whole cube or mesh faces with solid colors in one call — "paint this face of this cube this color" with zero UV math. Pass a cube, a mesh, a GROUP (recurses into all its cubes and meshes), or "*" for the whole model. Mesh faces are filled exactly inside their UV polygon. Each face\'s own texture and UV rect are resolved automatically; opacity 1 overwrites, <1 blends. NOTE: faces sharing UV space (e.g. mirrored limbs reusing a rect) get painted together — give faces their own UV space first (generate_texture_template) for independent colors.',
     inputSchema: {
@@ -176,7 +176,7 @@ export function registerTextureTools(server: McpServer) {
     annotations: mutating,
   }, forward('paint_faces'));
 
-  server.registerTool('resize_texture', {
+  registerStrictTool(server, 'resize_texture', {
     title: 'Resize texture',
     description: 'Resize a texture bitmap (nearest-neighbor). stretch: false keeps content at top-left instead of scaling.',
     inputSchema: {
@@ -188,7 +188,7 @@ export function registerTextureTools(server: McpServer) {
     annotations: mutating,
   }, forward('resize_texture'));
 
-  server.registerTool('set_texture_resolution', {
+  registerStrictTool(server, 'set_texture_resolution', {
     title: 'Set project UV resolution',
     description: 'Set the project texture/UV grid size (e.g. 64x64). modify_uv scales existing UV mappings proportionally.',
     inputSchema: {

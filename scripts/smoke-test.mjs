@@ -78,9 +78,11 @@ try {
   if (!up) throw new Error('WS bridge port never came up');
 
   // Fake Blockbench plugin
+  let bridgeCommandsReceived = 0;
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/blockbench`);
   ws.on('message', (raw) => {
     const msg = JSON.parse(raw.toString());
+    if (msg.command) bridgeCommandsReceived++;
     if (msg.command === 'get_status') {
       ws.send(JSON.stringify({ id: msg.id, ok: true, result: { connected: true, blockbench_version: 'fake-5.1.4', project_open: false, open_tabs: [] } }));
     } else if (msg.command === 'capture_screenshot') {
@@ -105,12 +107,46 @@ try {
   notify('notifications/initialized', {});
 
   const tools = await rpc('tools/list', {}, 2);
-  const names = (tools.result?.tools || []).map((t) => t.name);
-  check(`tools/list returns tools (${names.length})`, names.length >= 60);
+  const toolDefs = tools.result?.tools || [];
+  const names = toolDefs.map((t) => t.name);
+  check(`tools/list returns tools (${names.length})`, names.length === 75);
   for (const expected of ['create_project', 'add_cubes', 'add_groups', 'set_keyframes', 'paint_texture', 'capture_screenshot', 'project_file', 'eval_code',
     'validate_model', 'query_geometry', 'mirror_elements', 'mirror_keyframes', 'paint_faces', 'add_planes', 'add_locators']) {
     check(`tool registered: ${expected}`, names.includes(expected));
   }
+
+  // Empirical 75/75 strictness observation (Recheck-3 Observation #4 & N2):
+  // Every single one of the 75 tools must (a) advertise additionalProperties:false
+  // and (b) reject an unrecognized key BEFORE forwarding any command over the bridge.
+  const strictSchemaCount = toolDefs.filter((t) => t.inputSchema?.additionalProperties === false).length;
+  check(`all 75/75 tools advertise additionalProperties:false (${strictSchemaCount}/75)`, strictSchemaCount === 75);
+
+  const beforeProbeCount = bridgeCommandsReceived;
+  let rejectedCount = 0;
+  let nextProbeId = 1000;
+  for (const t of toolDefs) {
+    const probeRes = await rpc('tools/call', {
+      name: t.name,
+      arguments: { __unexpected_recheck3_probe__: 1 },
+    }, nextProbeId++);
+    const errText = probeRes.result?.content?.[0]?.text || '';
+    if (probeRes.result?.isError === true && errText.includes('__unexpected_recheck3_probe__')) {
+      rejectedCount++;
+    }
+  }
+  check(`empirical 75/75 unknown-key rejection (${rejectedCount}/75)`, rejectedCount === 75);
+  check(
+    'zero commands leaked across bridge during 75/75 typo probe',
+    bridgeCommandsReceived === beforeProbeCount,
+    `delta=${bridgeCommandsReceived - beforeProbeCount}`,
+  );
+
+  // Verify omitted `arguments` (`undefined`) succeeds on 0-arg tools without monkey-patching McpServer
+  const omittedArgsStatus = await rpc('tools/call', { name: 'get_status' }, 999);
+  check(
+    'get_status with omitted arguments succeeds via public strict schema',
+    !omittedArgsStatus.result?.isError && (omittedArgsStatus.result?.content?.[0]?.text || '').includes('fake-5.1.4'),
+  );
 
   const status = await rpc('tools/call', { name: 'get_status', arguments: {} }, 3);
   const statusText = status.result?.content?.[0]?.text || '';

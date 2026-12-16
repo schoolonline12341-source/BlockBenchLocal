@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { forward } from '../respond';
-import { vec3, vec2, readOnly, mutating, cameraSchema, anglePresets, registerGroup } from './shared';
+import { vec3, vec2, readOnly, mutating, cameraSchema, anglePresets, registerGroup, registerStrictTool } from './shared';
 
 export function registerDisplayTools(server: McpServer) {
   registerGroup(server, 'display_transforms', {
@@ -25,7 +25,7 @@ export function registerDisplayTools(server: McpServer) {
     },
   });
 
-  server.registerTool('capture_screenshot', {
+  registerStrictTool(server, 'capture_screenshot', {
     title: 'Screenshot the model',
     description: `Render the current model to an image (offscreen renderer — works even while the Blockbench window is minimized or covered). Use often — after building geometry, texturing, posing. Angle presets: ${anglePresets}; or pass an explicit camera. The camera auto-fits the model bounds for presets.`,
     inputSchema: {
@@ -40,7 +40,7 @@ export function registerDisplayTools(server: McpServer) {
     annotations: readOnly,
   }, forward('capture_screenshot', 60_000));
 
-  server.registerTool('capture_multi_view', {
+  registerStrictTool(server, 'capture_multi_view', {
     title: 'Multi-view screenshots',
     description: 'Render the model from several angles at once (default: north, east, top, isometric_right). The fastest way to check overall proportions.',
     inputSchema: {
@@ -52,7 +52,7 @@ export function registerDisplayTools(server: McpServer) {
     annotations: readOnly,
   }, forward('capture_multi_view', 120_000));
 
-  server.registerTool('preview_models', {
+  registerStrictTool(server, 'preview_models', {
     title: 'Reference models (player, crafting table, ...)',
     description: 'Show, hide and place Blockbench\'s reference models next to your model — the Minecraft player, the crafting table (new in 5.2), and any others the app has — to judge scale and proportions. Since Blockbench 5.2 they can be moved, rotated and scaled, and the placement is remembered across restarts. They render in capture_screenshot (add include_reference_models: true so the camera frames them). Without "models" it lists them.',
     inputSchema: {
@@ -68,7 +68,7 @@ export function registerDisplayTools(server: McpServer) {
     annotations: mutating,
   }, forward('preview_models'));
 
-  server.registerTool('reference_images', {
+  registerStrictTool(server, 'reference_images', {
     title: 'Reference images (incl. 3D planes)',
     description: 'Add, move and remove reference images/videos (concept art, blueprints, photos) in the Blockbench viewport. Blockbench 5.2 adds view_mode "plane": the image becomes a panel in the 3D scene that moves with the model — e.g. a side view at plane_position [0, 8, -16] facing the model. Other modes: "flat_image" (overlay fixed to the screen) and "blueprint" (pinned to an orthographic view). Videos (mp4/mov/wmv) get "video" controls: seek, play/pause, mute, volume; the listing reports each video\'s duration, time and state. NOTE: these are for the USER — they do not show up in capture_screenshot. Without params it lists them.',
     inputSchema: {

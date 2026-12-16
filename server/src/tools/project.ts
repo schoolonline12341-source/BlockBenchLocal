@@ -5,10 +5,10 @@ import { forward, toToolResult, errorResult } from '../respond';
 import { call, isConnected, getPluginInfo } from '../bridge';
 import { headlessEnabled, windowCommand } from '../headless';
 import { pureHeadlessEnabled } from '../headless-engine';
-import { readOnly, mutating, destructive, registerGroup } from './shared';
+import { readOnly, mutating, destructive, registerGroup, registerStrictTool } from './shared';
 
 export function registerProjectTools(server: McpServer) {
-  server.registerTool('get_status', {
+  registerStrictTool(server, 'get_status', {
     title: 'Get Blockbench status',
     description: 'Check the connection to Blockbench and get the app version, open project tabs, current project, "features" (which Blockbench 5.2 capabilities this install has: texture layer groups, IK poles, movable reference models, 3D reference images, shade direction override, ...) — and "paths": the user\'s home/desktop/temp folders and path separator. Call this first if other tools fail, or whenever you need an absolute path for project_file save/export / render output (get_project_info returns more: last-used folder per file type and recent project paths).',
     inputSchema: {},
@@ -32,7 +32,7 @@ export function registerProjectTools(server: McpServer) {
     }
   });
 
-  server.registerTool('blockbench_window', {
+  registerStrictTool(server, 'blockbench_window', {
     title: 'Show or hide the Blockbench window',
     description: 'Show, hide or check the Blockbench app window (Windows only). Every tool keeps working while it is hidden — screenshots and renders draw offscreen. With the env var BB_HEADLESS=1 the server also starts Blockbench by itself, hidden, when a tool needs it; use "show" when the user wants to look at the model. Works without a plugin connection. Returns window: visible, hidden or none (Blockbench not running).',
     inputSchema: { action: z.enum(['status', 'show', 'hide']) },
@@ -45,14 +45,14 @@ export function registerProjectTools(server: McpServer) {
     }
   });
 
-  server.registerTool('list_formats', {
+  registerStrictTool(server, 'list_formats', {
     title: 'List model formats',
     description: 'List all Blockbench model formats with their capability flags (animations, meshes, bone rig, box UV, ...). Use before create_project to pick the right format.',
     inputSchema: {},
     annotations: readOnly,
   }, forward('list_formats'));
 
-  server.registerTool('create_project', {
+  registerStrictTool(server, 'create_project', {
     title: 'Create project',
     description: 'Create a new Blockbench project. Formats: "bedrock" (Minecraft Bedrock entity with bone animations — the usual choice for animated models), "bedrock_block" (static Bedrock block), "java_block" (Java block/item with display transforms, 22.5° rotation steps), "free" (generic: meshes + animations + bounding boxes, most flexible), "modded_entity", "optifine_entity", "skin", and with the Hytale Models plugin installed "hytale_character" / "hytale_prop" (Hytale .blockymodel: a block is 64 / 32 units, models face +Z, cubes and quads only — list_formats gives the full rules). Groups act as animation bones in bone-rig formats.\n\nSKIN / ENTITY TEMPLATES: format "skin" + "skin_model" builds a ready-made Minecraft model with its texture template to paint — steve, alex, cushion (new in 5.2), armor_stand, and every mob (cow, fox, wolf_baby, ...). An unknown id returns the full list.',
     inputSchema: {
@@ -70,14 +70,14 @@ export function registerProjectTools(server: McpServer) {
     annotations: mutating,
   }, forward('create_project'));
 
-  server.registerTool('get_project_info', {
+  registerStrictTool(server, 'get_project_info', {
     title: 'Get project info',
     description: 'Full orientation snapshot of the current project: format capabilities, texture size, element/bone/texture/animation inventory, open tabs, and "paths" — the project save/export path, the user\'s home/desktop/temp/appdata folders, the folder they last saved each file type to (paths.last_used.model / texture / screenshot / gltf / animation ...) and recent project paths. Use those to build the absolute paths project_file save/export require. Prefer this to orient yourself before editing.',
     inputSchema: {},
     annotations: readOnly,
   }, forward('get_project_info'));
 
-  server.registerTool('set_project_settings', {
+  registerStrictTool(server, 'set_project_settings', {
     title: 'Set project settings',
     description: 'Change project name, geometry identifier, texture resolution (UV grid), and format-specific options.',
     inputSchema: {

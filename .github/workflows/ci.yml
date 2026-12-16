@@ -84,6 +84,7 @@ jobs:
 
           if [ -x ./target/release/bbtool ]; then
             run_check "bbtool-e2e" bash ../scripts/verify_bbtool_e2e.sh ./target/release/bbtool
+            run_check "bbtool-e2e-root-cwd" bash -c 'cd .. && ./scripts/verify_bbtool_e2e.sh'
           fi
 
           exit $FAIL
