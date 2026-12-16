@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! BlockBenchLocal 1.11.1-local.6 — Standalone Stdio MCP Server + Pure-Headless Engine
+/*! BlockBenchLocal 1.11.1-local.7 — Standalone Stdio MCP Server + Pure-Headless Engine
  * Base MCP Copyright (C) 2026 Renas Demirbas (GPL-3.0-or-later)
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Bundled third-party packages and their licenses: THIRD_PARTY_LICENSES.txt
@@ -23558,6 +23558,25 @@ function parseAnimVec3(raw) {
   }
   return [0, 0, 0];
 }
+var VALID_SHADE_DIRECTIONS = /* @__PURE__ */ new Set(["", "north", "south", "east", "west", "up", "down"]);
+var VALID_JAVA_BLOCK_VERSIONS = /* @__PURE__ */ new Set(["1.9.0", "1.21.6", "1.21.11", "26.3"]);
+var VALID_FACE_ROTATIONS = /* @__PURE__ */ new Set([0, 90, 180, 270]);
+function getJavaBlockCapabilities(rawVersion) {
+  const versionStr = rawVersion ? String(rawVersion) : "1.9.0";
+  if (!VALID_JAVA_BLOCK_VERSIONS.has(versionStr)) {
+    throw new Error(
+      `Unsupported java_block_version "${versionStr}". Expected one of: "1.9.0", "1.21.6", "1.21.11", "26.3".`
+    );
+  }
+  const version2 = versionStr;
+  return {
+    version: version2,
+    rotationSnap225: version2 === "1.9.0",
+    rotationSingleAxisLimit45: version2 === "1.9.0" || version2 === "1.21.6",
+    supportsCubeShade: version2 !== "26.3",
+    supportsShadeDirectionOverride: version2 === "26.3"
+  };
+}
 var currentProject = null;
 var loadedFromDisk = false;
 var CRC_TABLE = (() => {
@@ -23864,6 +23883,8 @@ function saveStateIfNeeded() {
       name: t.name,
       width: t.width,
       height: t.height,
+      ...t.particle ? { particle: true } : {},
+      ...t.force_translucent ? { force_translucent: true } : {},
       rgba_b64: t.rgba.toString("base64")
     }))
   };
@@ -24055,10 +24076,13 @@ function serializeBbmodel(proj) {
     meta: {
       format_version: "4.10",
       model_format: proj.format || "bedrock",
-      box_uv: true
+      box_uv: proj.format !== "java_block" && proj.format !== "bedrock_block" && proj.format !== "free"
     },
     name: proj.name,
     model_identifier: proj.model_identifier,
+    ...proj.java_block_version ? { java_block_version: proj.java_block_version } : {},
+    ...proj.ambientocclusion !== void 0 ? { ambientocclusion: proj.ambientocclusion } : {},
+    ...proj.front_gui_light !== void 0 ? { front_gui_light: proj.front_gui_light } : {},
     visible_box: [1, 1, 0],
     resolution: { width: proj.texture_width, height: proj.texture_height },
     elements: proj.elements.map((e) => ({
@@ -24074,6 +24098,9 @@ function serializeBbmodel(proj) {
       box_uv: e.box_uv,
       uv_offset: e.uv_offset,
       visibility: e.visibility,
+      ...e.shade === false ? { shade: false } : {},
+      ...e.rescale ? { rescale: true } : {},
+      ...e.shade_direction_override ? { shade_direction_override: e.shade_direction_override } : {},
       faces: e.faces
     })),
     outliner,
@@ -24087,6 +24114,8 @@ function serializeBbmodel(proj) {
         height: t.height,
         uv_width: proj.texture_width,
         uv_height: proj.texture_height,
+        ...t.particle ? { particle: true } : {},
+        ...t.force_translucent ? { force_translucent: true } : {},
         source: `data:image/png;base64,${png.toString("base64")}`
       };
     }),
@@ -24181,21 +24210,105 @@ function serializeBedrockGeo(proj) {
     ]
   };
 }
+function validateHeadlessShadeProps(proj, cubeName, shade, shadeDirectionOverride) {
+  const result = {};
+  if (shadeDirectionOverride !== void 0) {
+    const dir = String(shadeDirectionOverride);
+    if (!VALID_SHADE_DIRECTIONS.has(dir)) {
+      throw new Error(
+        `Invalid shade_direction_override "${dir}" on "${cubeName}" \u2014 expected "" or north/south/east/west/up/down.`
+      );
+    }
+    if (dir !== "") {
+      if (proj.format !== "java_block") {
+        throw new Error(
+          `shade_direction_override is a Minecraft Java 26.3+ block model feature (current: ${proj.format}). Call set_project_settings with java_block_version: "26.3" on a java_block project first.`
+        );
+      }
+      const caps = getJavaBlockCapabilities(proj.java_block_version);
+      if (!caps.supportsShadeDirectionOverride) {
+        throw new Error(
+          `shade_direction_override is a Minecraft Java 26.3+ block model feature (current: java_block ${caps.version}). Call set_project_settings with java_block_version: "26.3" first.`
+        );
+      }
+    }
+    result.shade_direction_override = dir;
+  }
+  if (shade !== void 0) {
+    const boolShade = Boolean(shade);
+    if (!boolShade && proj.format === "java_block") {
+      const caps = getJavaBlockCapabilities(proj.java_block_version);
+      if (!caps.supportsCubeShade) {
+        throw new Error(
+          `Cube "${cubeName}" sets "shade: false", which was removed in Minecraft Java 26.3; use "shade_direction_override" (e.g. "up") instead, or set java_block_version <= "1.21.11".`
+        );
+      }
+    }
+    result.shade = boolShade;
+  }
+  return result;
+}
+function applyHeadlessFaceSpecs(faces, rawFaces, textures) {
+  for (const fk of ["north", "south", "east", "west", "up", "down"]) {
+    const fSpec = rawFaces[fk];
+    if (!fSpec) continue;
+    if (fSpec.enabled === false || fSpec.texture === null) {
+      delete faces[fk];
+      continue;
+    }
+    const base = faces[fk] ? { ...faces[fk], uv: [...faces[fk].uv] } : { uv: [0, 0, 16, 16], texture: 0 };
+    if (Array.isArray(fSpec.uv) && fSpec.uv.length === 4) {
+      base.uv = [Number(fSpec.uv[0]), Number(fSpec.uv[1]), Number(fSpec.uv[2]), Number(fSpec.uv[3])];
+    }
+    if (fSpec.rotation !== void 0) {
+      const rot = Number(fSpec.rotation);
+      if (!VALID_FACE_ROTATIONS.has(rot)) {
+        throw new Error(`Invalid UV rotation ${fSpec.rotation} on face "${fk}" \u2014 expected 0, 90, 180, or 270.`);
+      }
+      base.rotation = rot;
+    }
+    if (fSpec.cullface !== void 0) {
+      base.cullface = String(fSpec.cullface);
+    }
+    if (fSpec.tint !== void 0) {
+      base.tint = Number(fSpec.tint);
+    }
+    if (fSpec.texture !== void 0) {
+      if (typeof fSpec.texture === "number") {
+        base.texture = fSpec.texture;
+      } else {
+        const q = String(fSpec.texture).replace(/^#/, "");
+        const idx = textures.findIndex((t) => t.uuid === q || t.id === q || t.name === q);
+        base.texture = idx >= 0 ? idx : Number.isFinite(Number(q)) ? Number(q) : 0;
+      }
+    }
+    faces[fk] = base;
+  }
+}
 function validateJavaBlockElement(c, javaBlockVersion) {
   const errors = [];
-  const dx = Math.abs(c.to[0] - c.from[0]);
-  const dy = Math.abs(c.to[1] - c.from[1]);
-  const dz = Math.abs(c.to[2] - c.from[2]);
+  let caps;
+  try {
+    caps = getJavaBlockCapabilities(javaBlockVersion);
+  } catch (err) {
+    return [err?.message || String(err)];
+  }
+  const inf = Number(c.inflate || 0);
+  const effFrom = [c.from[0] - inf, c.from[1] - inf, c.from[2] - inf];
+  const effTo = [c.to[0] + inf, c.to[1] + inf, c.to[2] + inf];
+  const dx = Math.abs(effTo[0] - effFrom[0]);
+  const dy = Math.abs(effTo[1] - effFrom[1]);
+  const dz = Math.abs(effTo[2] - effFrom[2]);
   if (dx < 1e-6 && dy < 1e-6 && dz < 1e-6) {
-    errors.push(`java_block element "${c.name}" is degenerate ([0, 0, 0] size at [${c.from.join(", ")}]).`);
+    errors.push(`java_block element "${c.name}" is degenerate ([0, 0, 0] size at [${effFrom.join(", ")}]).`);
   }
   for (let axis = 0; axis < 3; axis++) {
-    const fVal = c.from[axis];
-    const tVal = c.to[axis];
+    const fVal = effFrom[axis];
+    const tVal = effTo[axis];
     const axisName = ["X", "Y", "Z"][axis];
     if (!Number.isFinite(fVal) || !Number.isFinite(tVal) || fVal < -16 - 1e-6 || fVal > 32 + 1e-6 || tVal < -16 - 1e-6 || tVal > 32 + 1e-6) {
       errors.push(
-        `java_block element "${c.name}" has out-of-range ${axisName} coordinates (from=[${c.from.join(", ")}], to=[${c.to.join(", ")}]); Minecraft Java block/item models require all element coordinates within [-16, 32].`
+        `java_block element "${c.name}" has out-of-range ${axisName} coordinates (from=[${effFrom.join(", ")}], to=[${effTo.join(", ")}]); Minecraft Java block/item models require all element coordinates within [-16, 32].`
       );
       break;
     }
@@ -24206,35 +24319,45 @@ function validateJavaBlockElement(c, javaBlockVersion) {
       break;
     }
   }
-  const unrestrictedRotation = javaBlockVersion === "1.21.11" || javaBlockVersion === "26.3";
   const [rx, ry, rz] = c.rotation || [0, 0, 0];
   const nonZeroAxes = [
     Math.abs(rx) > 1e-5 ? { axis: "x", angle: rx } : null,
     Math.abs(ry) > 1e-5 ? { axis: "y", angle: ry } : null,
     Math.abs(rz) > 1e-5 ? { axis: "z", angle: rz } : null
   ].filter((x) => Boolean(x));
-  if (!unrestrictedRotation) {
+  if (caps.rotationSingleAxisLimit45) {
     if (nonZeroAxes.length > 1) {
       errors.push(
-        `java_block element "${c.name}" has multi-axis rotation [${rx}, ${ry}, ${rz}]; Minecraft Java block/item JSON supports at most one rotation axis per element.`
+        `java_block (${caps.version}) element "${c.name}" has multi-axis rotation [${rx}, ${ry}, ${rz}]; Minecraft Java < 1.21.11 block/item JSON supports at most one rotation axis per element.`
       );
     } else if (nonZeroAxes.length === 1) {
       const { axis, angle } = nonZeroAxes[0];
       const allowedSteps = [-45, -22.5, 0, 22.5, 45];
       if (Math.abs(angle) > 45 + 1e-5) {
         errors.push(
-          `java_block element "${c.name}" has out-of-range rotation angle ${angle}\xB0 on ${axis}-axis; Minecraft Java block/item models require rotation angles within [-45, 45] (in 22.5\xB0 steps: -45, -22.5, 0, 22.5, 45).`
+          `java_block (${caps.version}) element "${c.name}" has out-of-range rotation angle ${angle}\xB0 on ${axis}-axis; Minecraft Java ${caps.version} block/item models require rotation angles within [-45, 45].`
         );
-      } else if (!allowedSteps.some((step) => Math.abs(angle - step) <= 1e-4)) {
+      } else if (caps.rotationSnap225 && !allowedSteps.some((step) => Math.abs(angle - step) <= 1e-4)) {
         errors.push(
-          `java_block element "${c.name}" has unsupported rotation angle ${angle}\xB0 on ${axis}-axis; Minecraft Java block/item models require 22.5\xB0 steps (-45, -22.5, 0, 22.5, 45).`
+          `java_block (${caps.version}) element "${c.name}" has unsupported rotation angle ${angle}\xB0 on ${axis}-axis; Minecraft Java 1.9.0 block/item models require 22.5\xB0 steps (-45, -22.5, 0, 22.5, 45); set java_block_version to "1.21.6" for arbitrary [-45, 45] angles or "1.21.11"/"26.3" for unrestricted rotation.`
         );
       }
     }
   }
+  if (c.shade_direction_override && !caps.supportsShadeDirectionOverride) {
+    errors.push(
+      `java_block (${caps.version}) element "${c.name}" uses shade_direction_override "${c.shade_direction_override}", which requires java_block_version "26.3".`
+    );
+  }
+  if (c.shade === false && !caps.supportsCubeShade) {
+    errors.push(
+      `java_block (${caps.version}) element "${c.name}" sets "shade: false", which was removed in Minecraft Java 26.3; use "shade_direction_override" (e.g. "up") instead.`
+    );
+  }
   return errors;
 }
 function serializeJavaBlock(proj) {
+  const caps = getJavaBlockCapabilities(proj.java_block_version);
   const tw = Math.max(1, proj.texture_width || 16);
   const th = Math.max(1, proj.texture_height || 16);
   const sx = 16 / tw;
@@ -24243,13 +24366,15 @@ function serializeJavaBlock(proj) {
   const visibleCubes = proj.elements.filter((e) => e.type !== "locator" && e.visibility !== false);
   const allErrors = [];
   for (const c of visibleCubes) {
-    allErrors.push(...validateJavaBlockElement(c, proj.java_block_version));
+    allErrors.push(...validateJavaBlockElement(c, caps.version));
   }
   if (allErrors.length) {
     throw new Error(allErrors.join(" "));
   }
-  const unrestrictedRotation = proj.java_block_version === "1.21.11" || proj.java_block_version === "26.3";
   const elements = visibleCubes.map((c) => {
+    const inf = Number(c.inflate || 0);
+    const effFrom = inf ? [c.from[0] - inf, c.from[1] - inf, c.from[2] - inf] : c.from;
+    const effTo = inf ? [c.to[0] + inf, c.to[1] + inf, c.to[2] + inf] : c.to;
     const faces = {};
     for (const dir of ["north", "east", "south", "west", "up", "down"]) {
       const f = c.faces[dir];
@@ -24260,48 +24385,94 @@ function serializeJavaBlock(proj) {
           `java_block element "${c.name}" face "${dir}" has out-of-bounds UV [${rawUv.map((v) => Number(v.toFixed(4))).join(", ")}]; normalized Java block UVs must lie within [0, 16].`
         );
       }
-      faces[dir] = {
-        uv: rawUv.map((v) => Number(Math.max(0, Math.min(16, v)).toFixed(4))),
-        texture: "#0"
+      const texIdx = typeof f.texture === "number" && f.texture >= 0 ? f.texture : 0;
+      const texId = proj.textures[texIdx]?.id ?? String(texIdx);
+      const faceOut = {
+        uv: rawUv.map((v) => Number(Math.max(0, Math.min(16, v)).toFixed(4)))
       };
+      if (f.rotation) faceOut.rotation = f.rotation;
+      faceOut.texture = `#${texId}`;
+      if (f.cullface) faceOut.cullface = f.cullface;
+      if (typeof f.tint === "number" && f.tint >= 0) faceOut.tintindex = f.tint;
+      faces[dir] = faceOut;
     }
     const el = {
       name: c.name,
-      from: c.from,
-      to: c.to,
-      faces
+      from: effFrom,
+      to: effTo
     };
+    if (caps.supportsCubeShade && c.shade === false) {
+      el.shade = false;
+    }
+    if (caps.supportsShadeDirectionOverride && c.shade_direction_override) {
+      el.shade_direction_override = c.shade_direction_override;
+    }
     const [rx, ry, rz] = c.rotation || [0, 0, 0];
     const nonZeroAxes = [
       Math.abs(rx) > 1e-5 ? { axis: "x", angle: rx } : null,
       Math.abs(ry) > 1e-5 ? { axis: "y", angle: ry } : null,
       Math.abs(rz) > 1e-5 ? { axis: "z", angle: rz } : null
     ].filter((x) => Boolean(x));
-    if (nonZeroAxes.length === 1 && (!unrestrictedRotation || [-45, -22.5, 0, 22.5, 45].some((s) => Math.abs(nonZeroAxes[0].angle - s) <= 1e-4))) {
-      el.rotation = {
-        angle: nonZeroAxes[0].angle,
-        axis: nonZeroAxes[0].axis,
-        origin: c.origin
-      };
-    } else if (nonZeroAxes.length > 0 && unrestrictedRotation) {
-      el.rotation = {
-        origin: c.origin,
-        x: rx,
-        y: ry,
-        z: rz
-      };
+    if (caps.rotationSingleAxisLimit45) {
+      if (nonZeroAxes.length === 1) {
+        el.rotation = {
+          angle: nonZeroAxes[0].angle,
+          axis: nonZeroAxes[0].axis,
+          origin: c.origin,
+          ...c.rescale ? { rescale: true } : {}
+        };
+      } else if (c.rescale) {
+        el.rotation = {
+          angle: 0,
+          axis: "y",
+          origin: c.origin,
+          rescale: true
+        };
+      }
+    } else {
+      if (nonZeroAxes.length > 0 || c.rescale) {
+        el.rotation = {
+          origin: c.origin,
+          x: rx,
+          y: ry,
+          z: rz,
+          ...c.rescale ? { rescale: true } : {}
+        };
+      }
     }
+    el.faces = faces;
     return el;
   });
-  return {
-    credit: "Made with BlockBenchLocal",
-    texture_size: [tw, th],
-    textures: {
-      "0": `block/${slug}`,
-      particle: `block/${slug}`
-    },
-    elements
+  const texturesMap = {};
+  if (proj.textures.length > 0) {
+    let hasParticle = false;
+    for (const t of proj.textures) {
+      const tSlug = String(t.name.replace(/\.png$/i, "") || slug).toLowerCase().replace(/[^a-z0-9_./-]+/g, "_").replace(/^_+|_+$/g, "") || slug;
+      const sprite = tSlug.includes("/") ? tSlug : `block/${tSlug}`;
+      const entry = t.force_translucent ? { force_translucent: true, sprite } : sprite;
+      texturesMap[t.id] = entry;
+      if (t.particle) {
+        texturesMap.particle = entry;
+        hasParticle = true;
+      }
+    }
+    if (!hasParticle) {
+      texturesMap.particle = texturesMap[proj.textures[0].id];
+    }
+  } else {
+    texturesMap["0"] = `block/${slug}`;
+    texturesMap.particle = `block/${slug}`;
+  }
+  const out = {
+    format_version: caps.version,
+    credit: "Made with BlockBenchLocal"
   };
+  if (proj.ambientocclusion === false) out.ambientocclusion = false;
+  out.texture_size = [tw, th];
+  out.textures = texturesMap;
+  if (proj.front_gui_light === true) out.gui_light = "front";
+  out.elements = elements;
+  return out;
 }
 function findAnimation(proj, query) {
   if (!query) return proj.animations[0];
@@ -24369,11 +24540,14 @@ function loadBbmodelIntoProject(raw) {
     }
   }
   walkOutliner(raw?.outliner || [], null);
+  const fmt = String(raw?.meta?.model_format || "bedrock");
   const elements = (raw?.elements || []).map((e) => {
     const uuid3 = String(e.uuid || randomUUID());
     const from = Array.isArray(e.from) ? e.from.slice(0, 3) : [0, 0, 0];
     const to = Array.isArray(e.to) ? e.to.slice(0, 3) : [1, 1, 1];
     const uvOffset = Array.isArray(e.uv_offset) ? [e.uv_offset[0] || 0, e.uv_offset[1] || 0] : [0, 0];
+    const boxUv = e.box_uv !== false;
+    const rawShadeOverride = typeof e.shade_direction_override === "string" && VALID_SHADE_DIRECTIONS.has(e.shade_direction_override) ? e.shade_direction_override : void 0;
     return {
       uuid: uuid3,
       type: e.type === "locator" ? "locator" : "cube",
@@ -24385,10 +24559,13 @@ function loadBbmodelIntoProject(raw) {
       rotation: Array.isArray(e.rotation) ? e.rotation.slice(0, 3) : [0, 0, 0],
       inflate: Number(e.inflate || 0),
       mirror_uv: Boolean(e.mirror_uv),
-      box_uv: e.box_uv !== false,
+      box_uv: boxUv,
       uv_offset: uvOffset,
       visibility: e.visibility !== false,
-      faces: e.faces || computeDefaultFaces(from, to, uvOffset[0], uvOffset[1])
+      ...e.shade === false ? { shade: false } : {},
+      ...e.rescale ? { rescale: true } : {},
+      ...rawShadeOverride ? { shade_direction_override: rawShadeOverride } : {},
+      faces: e.faces || (boxUv ? computeDefaultFaces(from, to, uvOffset[0], uvOffset[1]) : computePerFaceAutoUv(from, to, resW, resH))
     };
   });
   const textures = (raw?.textures || []).map((t, idx) => {
@@ -24403,6 +24580,8 @@ function loadBbmodelIntoProject(raw) {
           name: String(t.name || `texture_${idx}`),
           width: decoded.width,
           height: decoded.height,
+          ...t.particle ? { particle: true } : {},
+          ...t.force_translucent ? { force_translucent: true } : {},
           rgba: decoded.rgba
         };
       } catch {
@@ -24416,6 +24595,8 @@ function loadBbmodelIntoProject(raw) {
       name: String(t.name || `texture_${idx}`),
       width: w,
       height: h,
+      ...t.particle ? { particle: true } : {},
+      ...t.force_translucent ? { force_translucent: true } : {},
       rgba: Buffer.alloc(w * h * 4, 0)
     };
   });
@@ -24445,12 +24626,16 @@ function loadBbmodelIntoProject(raw) {
     };
   });
   const projName = String(raw?.name || "model");
+  const loadedJavaVersion = typeof raw?.java_block_version === "string" && VALID_JAVA_BLOCK_VERSIONS.has(raw.java_block_version) ? raw.java_block_version : void 0;
   return {
     name: projName,
-    format: String(raw?.meta?.model_format || "bedrock"),
+    format: fmt,
     model_identifier: normalizeGeometryIdentifier(raw?.model_identifier, projName),
     texture_width: resW,
     texture_height: resH,
+    ...loadedJavaVersion ? { java_block_version: loadedJavaVersion } : {},
+    ...typeof raw?.ambientocclusion === "boolean" ? { ambientocclusion: raw.ambientocclusion } : {},
+    ...typeof raw?.front_gui_light === "boolean" ? { front_gui_light: raw.front_gui_light } : {},
     groups,
     elements,
     textures,
@@ -24525,6 +24710,9 @@ async function executeHeadlessCommand(command, params = {}) {
         model_identifier: p.model_identifier,
         texture_width: p.texture_width,
         texture_height: p.texture_height,
+        ...p.format === "java_block" ? { java_block_version: p.java_block_version || "1.9.0" } : {},
+        ...p.ambientocclusion !== void 0 ? { ambientocclusion: p.ambientocclusion } : {},
+        ...p.front_gui_light !== void 0 ? { front_gui_light: p.front_gui_light } : {},
         group_count: p.groups.length,
         element_count: p.elements.length,
         texture_count: p.textures.length,
@@ -24533,18 +24721,40 @@ async function executeHeadlessCommand(command, params = {}) {
     }
     case "set_project_settings": {
       const p = mustProject();
+      const oldW = p.texture_width;
+      const oldH = p.texture_height;
       if (params.name) p.name = String(params.name);
       if (params.model_identifier) p.model_identifier = String(params.model_identifier);
       if (params.texture_width) p.texture_width = Number(params.texture_width);
       if (params.texture_height) p.texture_height = Number(params.texture_height);
-      if (params.java_block_version !== void 0) p.java_block_version = String(params.java_block_version);
+      if (params.modify_uv === true && (p.texture_width !== oldW || p.texture_height !== oldH) && oldW > 0 && oldH > 0) {
+        const sx = p.texture_width / oldW;
+        const sy = p.texture_height / oldH;
+        for (const el of p.elements) {
+          el.uv_offset = [el.uv_offset[0] * sx, el.uv_offset[1] * sy];
+          for (const fk of Object.keys(el.faces)) {
+            const f = el.faces[fk];
+            if (f?.uv) {
+              f.uv = [f.uv[0] * sx, f.uv[1] * sy, f.uv[2] * sx, f.uv[3] * sy];
+            }
+          }
+        }
+      }
+      if (params.ambientocclusion !== void 0) p.ambientocclusion = Boolean(params.ambientocclusion);
+      if (params.front_gui_light !== void 0) p.front_gui_light = Boolean(params.front_gui_light);
+      if (params.java_block_version !== void 0) {
+        const caps = getJavaBlockCapabilities(String(params.java_block_version));
+        p.java_block_version = caps.version;
+      }
       saveStateIfNeeded();
       return {
         updated: true,
         name: p.name,
         model_identifier: p.model_identifier,
         resolution: [p.texture_width, p.texture_height],
-        java_block_version: p.java_block_version
+        java_block_version: p.java_block_version,
+        ...p.ambientocclusion !== void 0 ? { ambientocclusion: p.ambientocclusion } : {},
+        ...p.front_gui_light !== void 0 ? { front_gui_light: p.front_gui_light } : {}
       };
     }
     case "close_project": {
@@ -24579,7 +24789,10 @@ async function executeHeadlessCommand(command, params = {}) {
       const listKey = command === "add_planes" ? "planes" : command === "add_locators" ? "locators" : "cubes";
       const items = Array.isArray(params[listKey]) ? params[listKey] : [params];
       const added = [];
+      const staged = [];
       for (const item of items) {
+        const elName = String(item.name || `${kind}_${p.elements.length + staged.length}`);
+        const shadeProps = kind === "locator" ? {} : validateHeadlessShadeProps(p, elName, item.shade, item.shade_direction_override);
         const pos = Array.isArray(item.position) ? item.position.slice(0, 3) : [0, 0, 0];
         const from = kind === "locator" ? pos : Array.isArray(item.from) ? item.from.slice(0, 3) : [0, 0, 0];
         const to = kind === "locator" ? pos : Array.isArray(item.to) ? item.to.slice(0, 3) : [from[0] + 2, from[1] + 2, from[2] || 0];
@@ -24589,24 +24802,13 @@ async function executeHeadlessCommand(command, params = {}) {
         const boxUv = item.box_uv !== void 0 ? Boolean(item.box_uv) : defaultBoxUv;
         const computedFaces = boxUv ? computeDefaultFaces(from, to, uvOffset[0], uvOffset[1]) : computePerFaceAutoUv(from, to, p.texture_width || 16, p.texture_height || 16);
         if (item.faces && typeof item.faces === "object") {
-          for (const fk of ["north", "south", "east", "west", "up", "down"]) {
-            const fSpec = item.faces[fk];
-            if (!fSpec) continue;
-            if (fSpec.enabled === false || fSpec.texture === null) {
-              delete computedFaces[fk];
-            } else if (Array.isArray(fSpec.uv) && fSpec.uv.length === 4) {
-              computedFaces[fk] = {
-                uv: [Number(fSpec.uv[0]), Number(fSpec.uv[1]), Number(fSpec.uv[2]), Number(fSpec.uv[3])],
-                texture: fSpec.texture ?? 0
-              };
-            }
-          }
+          applyHeadlessFaceSpecs(computedFaces, item.faces, p.textures);
         }
         const el = {
           uuid: randomUUID(),
           type: kind,
-          name: String(item.name || `${kind}_${p.elements.length}`),
-          parent: item.parent ? String(item.parent) : null,
+          name: elName,
+          parent: item.parent && item.parent !== "root" ? String(item.parent) : null,
           from,
           to,
           origin,
@@ -24616,11 +24818,15 @@ async function executeHeadlessCommand(command, params = {}) {
           box_uv: boxUv,
           uv_offset: uvOffset,
           visibility: item.visibility !== false,
+          ...shadeProps.shade === false ? { shade: false } : {},
+          ...item.rescale !== void 0 ? { rescale: Boolean(item.rescale) } : {},
+          ...shadeProps.shade_direction_override ? { shade_direction_override: shadeProps.shade_direction_override } : {},
           faces: computedFaces
         };
-        p.elements.push(el);
+        staged.push(el);
         added.push({ uuid: el.uuid, name: el.name, parent: el.parent });
       }
+      p.elements.push(...staged);
       saveStateIfNeeded();
       return { added: added.length, elements: added };
     }
@@ -24642,13 +24848,16 @@ async function executeHeadlessCommand(command, params = {}) {
           from: e.from,
           to: e.to,
           origin: e.origin,
-          rotation: e.rotation
+          rotation: e.rotation,
+          ...e.shade === false ? { shade: false } : {},
+          ...e.rescale ? { rescale: true } : {},
+          ...e.shade_direction_override ? { shade_direction_override: e.shade_direction_override } : {}
         }))
       };
     }
     case "get_element": {
       const p = mustProject();
-      const target = String(params.target || params.name || params.uuid || "");
+      const target = String(params.id || params.target || params.name || params.uuid || "");
       const el = p.elements.find((e) => e.name === target || e.uuid === target);
       if (el) return el;
       const grp = p.groups.find((g) => g.name === target || g.uuid === target);
@@ -24657,41 +24866,74 @@ async function executeHeadlessCommand(command, params = {}) {
     }
     case "update_elements": {
       const p = mustProject();
-      const updates = Array.isArray(params.updates) ? params.updates : [params];
+      const updates = Array.isArray(params.elements) ? params.elements : Array.isArray(params.updates) ? params.updates : [params];
       let count = 0;
       for (const u of updates) {
-        const key = String(u.target || u.name || u.uuid || "");
+        const key = String(u.id || u.target || u.uuid || u.name || "");
         const el = p.elements.find((e) => e.name === key || e.uuid === key);
         if (el) {
+          const shadeProps = validateHeadlessShadeProps(p, el.name, u.shade, u.shade_direction_override);
           if (u.new_name) el.name = String(u.new_name);
+          else if (u.name && (u.id || u.target || u.uuid)) el.name = String(u.name);
           if (Array.isArray(u.from)) el.from = u.from.slice(0, 3);
           if (Array.isArray(u.to)) el.to = u.to.slice(0, 3);
           if (Array.isArray(u.origin)) el.origin = u.origin.slice(0, 3);
           if (Array.isArray(u.rotation)) el.rotation = u.rotation.slice(0, 3);
+          if (Array.isArray(u.position) && el.type === "locator") {
+            el.from = u.position.slice(0, 3);
+            el.to = u.position.slice(0, 3);
+          }
           if (u.inflate !== void 0) el.inflate = Number(u.inflate);
-          if (u.parent !== void 0) el.parent = u.parent ? String(u.parent) : null;
+          if (u.visibility !== void 0) el.visibility = Boolean(u.visibility);
+          if (u.mirror_uv !== void 0) el.mirror_uv = Boolean(u.mirror_uv);
+          if (u.box_uv !== void 0) el.box_uv = Boolean(u.box_uv);
+          if (u.rescale !== void 0) {
+            if (u.rescale) el.rescale = true;
+            else delete el.rescale;
+          }
+          if (shadeProps.shade !== void 0) {
+            if (shadeProps.shade === false) el.shade = false;
+            else delete el.shade;
+          }
+          if (shadeProps.shade_direction_override !== void 0) {
+            if (shadeProps.shade_direction_override) el.shade_direction_override = shadeProps.shade_direction_override;
+            else delete el.shade_direction_override;
+          }
+          if (u.parent !== void 0) el.parent = u.parent && u.parent !== "root" ? String(u.parent) : null;
           if (Array.isArray(u.uv_offset)) {
             el.uv_offset = [Number(u.uv_offset[0] || 0), Number(u.uv_offset[1] || 0)];
-            el.faces = computeDefaultFaces(el.from, el.to, el.uv_offset[0], el.uv_offset[1]);
+            if (el.box_uv) {
+              el.faces = computeDefaultFaces(el.from, el.to, el.uv_offset[0], el.uv_offset[1]);
+            }
+          }
+          if (u.faces && typeof u.faces === "object") {
+            applyHeadlessFaceSpecs(el.faces, u.faces, p.textures);
           }
           count++;
           continue;
         }
         const grp = p.groups.find((g) => g.name === key || g.uuid === key);
         if (grp) {
+          if (u.shade_direction_override !== void 0) {
+            throw new Error(`shade_direction_override applies to cubes; "${grp.name}" is a group.`);
+          }
           if (u.new_name) grp.name = String(u.new_name);
+          else if (u.name && (u.id || u.target || u.uuid)) grp.name = String(u.name);
           if (Array.isArray(u.origin)) grp.origin = u.origin.slice(0, 3);
           if (Array.isArray(u.rotation)) grp.rotation = u.rotation.slice(0, 3);
-          if (u.parent !== void 0) grp.parent = u.parent ? String(u.parent) : null;
+          if (u.visibility !== void 0) grp.visibility = Boolean(u.visibility);
+          if (u.parent !== void 0) grp.parent = u.parent && u.parent !== "root" ? String(u.parent) : null;
           count++;
+          continue;
         }
+        throw new Error(`Element or group not found: "${key}"`);
       }
       saveStateIfNeeded();
       return { updated: count };
     }
     case "delete_elements": {
       const p = mustProject();
-      const targets = new Set((params.targets || params.elements || []).map(String));
+      const targets = new Set((params.ids || params.targets || params.elements || []).map(String));
       const before = p.elements.length + p.groups.length;
       p.elements = p.elements.filter((e) => !targets.has(e.name) && !targets.has(e.uuid));
       p.groups = p.groups.filter((g) => !targets.has(g.name) && !targets.has(g.uuid));
@@ -24700,17 +24942,18 @@ async function executeHeadlessCommand(command, params = {}) {
     }
     case "duplicate_elements": {
       const p = mustProject();
-      const targets = (params.targets || params.elements || []).map(String);
+      const targets = (params.ids || params.targets || params.elements || []).map(String);
       const created = [];
       for (const t of targets) {
         const el = p.elements.find((e) => e.name === t || e.uuid === t);
         if (el) {
           const copy = JSON.parse(JSON.stringify(el));
           copy.uuid = randomUUID();
-          copy.name = `${el.name}_copy`;
+          copy.name = targets.length === 1 && params.name ? String(params.name) : `${el.name}_copy`;
           if (Array.isArray(params.offset)) {
             copy.from = [copy.from[0] + params.offset[0], copy.from[1] + params.offset[1], copy.from[2] + params.offset[2]];
             copy.to = [copy.to[0] + params.offset[0], copy.to[1] + params.offset[1], copy.to[2] + params.offset[2]];
+            copy.origin = [copy.origin[0] + params.offset[0], copy.origin[1] + params.offset[1], copy.origin[2] + params.offset[2]];
           }
           p.elements.push(copy);
           created.push(copy.name);
@@ -24721,21 +24964,39 @@ async function executeHeadlessCommand(command, params = {}) {
     }
     case "mirror_elements": {
       const p = mustProject();
-      const targets = (params.targets || params.elements || []).map(String);
+      const targets = (params.ids || params.targets || params.elements || []).map(String);
+      const axis = params.axis === "y" || params.axis === "z" ? params.axis : "x";
+      const axisIdx = axis === "x" ? 0 : axis === "y" ? 1 : 2;
+      const center = params.center !== void 0 ? Number(params.center) : p.format === "java_block" ? 8 : 0;
+      const shouldDuplicate = params.duplicate === true;
       const mirrored = [];
       for (const t of targets) {
         const el = p.elements.find((e) => e.name === t || e.uuid === t);
         if (el) {
-          const copy = JSON.parse(JSON.stringify(el));
-          copy.uuid = randomUUID();
-          copy.name = el.name.includes("left") ? el.name.replace("left", "right") : el.name.includes("right") ? el.name.replace("right", "left") : `${el.name}_mirrored`;
-          copy.from = [-el.to[0], el.from[1], el.from[2]];
-          copy.to = [-el.from[0], el.to[1], el.to[2]];
-          copy.origin = [-el.origin[0], el.origin[1], el.origin[2]];
-          copy.rotation = [el.rotation[0], -el.rotation[1], -el.rotation[2]];
-          copy.mirror_uv = !el.mirror_uv;
-          p.elements.push(copy);
-          mirrored.push(copy.name);
+          const targetEl = shouldDuplicate ? JSON.parse(JSON.stringify(el)) : el;
+          if (shouldDuplicate) {
+            targetEl.uuid = randomUUID();
+            if (params.rename !== false) {
+              targetEl.name = el.name.includes("left") ? el.name.replace("left", "right") : el.name.includes("right") ? el.name.replace("right", "left") : `${el.name}_mirrored`;
+            }
+          }
+          const oldFrom = [...el.from];
+          const oldTo = [...el.to];
+          targetEl.from[axisIdx] = 2 * center - oldTo[axisIdx];
+          targetEl.to[axisIdx] = 2 * center - oldFrom[axisIdx];
+          targetEl.origin[axisIdx] = 2 * center - el.origin[axisIdx];
+          for (let i = 0; i < 3; i++) {
+            if (i !== axisIdx) targetEl.rotation[i] = -el.rotation[i];
+          }
+          targetEl.mirror_uv = !el.mirror_uv;
+          if (targetEl.shade_direction_override) {
+            const swapMap = axis === "x" ? { east: "west", west: "east" } : axis === "y" ? { up: "down", down: "up" } : { north: "south", south: "north" };
+            if (swapMap[targetEl.shade_direction_override]) {
+              targetEl.shade_direction_override = swapMap[targetEl.shade_direction_override];
+            }
+          }
+          if (shouldDuplicate) p.elements.push(targetEl);
+          mirrored.push(targetEl.name);
         }
       }
       saveStateIfNeeded();
@@ -24743,7 +25004,13 @@ async function executeHeadlessCommand(command, params = {}) {
     }
     case "select_elements": {
       const p = mustProject();
-      p.selected = (params.targets || params.elements || []).map(String);
+      if (params.mode === "all") {
+        p.selected = p.elements.map((e) => e.uuid);
+      } else if (params.mode === "none") {
+        p.selected = [];
+      } else {
+        p.selected = (params.ids || params.targets || params.elements || []).map(String);
+      }
       saveStateIfNeeded();
       return { selected: p.selected };
     }
@@ -24777,6 +25044,8 @@ async function executeHeadlessCommand(command, params = {}) {
         name: String(params.name || `texture_${p.textures.length}`),
         width: w,
         height: h,
+        ...params.particle ? { particle: true } : {},
+        ...params.force_translucent ? { force_translucent: true } : {},
         rgba
       };
       p.textures.push(tex);
@@ -34909,6 +35178,7 @@ ARMATURES (Blockbench 5.2, "free" format): target and source may be armature bon
         inflate: external_exports2.number().optional(),
         visibility: external_exports2.boolean().optional(),
         shade: external_exports2.boolean().optional(),
+        rescale: external_exports2.boolean().optional().describe("Java block: rescale rotated cube to keep size"),
         box_uv: external_exports2.boolean().optional(),
         uv_offset: vec2().optional(),
         mirror_uv: external_exports2.boolean().optional(),
@@ -36099,7 +36369,7 @@ function registerTools(server2) {
 }
 
 // server/src/server-factory.ts
-var SERVER_VERSION = "1.11.1-local.6";
+var SERVER_VERSION = "1.11.1-local.7";
 var SERVER_INSTRUCTIONS = [
   "Blockbench modeling conventions (Minecraft-style):",
   "- Units: 1 unit = 1/16 block (a standard block is 16x16x16). Y is up; the ground plane is y=0.",

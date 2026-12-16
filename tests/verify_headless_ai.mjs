@@ -848,6 +848,230 @@ print(len(colors))
         !fs.existsSync(badStepPath),
     );
   }
+
+  // 10. Recheck-6 N1 & N2: Java version capability matrix (1.9.0 / 1.21.6 / 1.21.11 / 26.3) + shade / rescale / shade_direction_override
+  {
+    const runFailCli = (args) =>
+      spawnSync(process.execPath, [callScript, ...args], {
+        cwd: root,
+        env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+        encoding: 'utf8',
+      });
+
+    // N1(a) & N2 Probe 1: 1.9.0 with rotation:[0,22.5,0], rescale:true, shade:false
+    runCli(['create_project', JSON.stringify({ name: 'java_190_props', format: 'java_block' })]);
+    runCli(['set_project_settings', JSON.stringify({ java_block_version: '1.9.0' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{
+        name: 'tilted_unshaded',
+        from: [2, 0, 2],
+        to: [14, 16, 14],
+        origin: [8, 8, 8],
+        rotation: [0, 22.5, 0],
+        rescale: true,
+        shade: false,
+      }],
+    })]);
+    const out190Path = path.join(tmpDir, 'java_190_props.json');
+    runCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: out190Path })]);
+    const out190 = JSON.parse(fs.readFileSync(out190Path, 'utf8'));
+    check(
+      'Recheck-6 N2 (1.9.0): export retains shade:false and rotation.rescale:true with legacy axis/angle shape',
+      out190.format_version === '1.9.0' &&
+        out190.elements.length === 1 &&
+        out190.elements[0].shade === false &&
+        out190.elements[0].rotation?.axis === 'y' &&
+        out190.elements[0].rotation?.angle === 22.5 &&
+        out190.elements[0].rotation?.rescale === true &&
+        !('x' in (out190.elements[0].rotation || {})) &&
+        !('shade_direction_override' in out190.elements[0]),
+      JSON.stringify(out190.elements[0]),
+    );
+
+    // 1.9.0 negative: multi-axis [22.5, 22.5, 0] rejected
+    runCli(['create_project', JSON.stringify({ name: 'java_190_multi', format: 'java_block' })]);
+    runCli(['set_project_settings', JSON.stringify({ java_block_version: '1.9.0' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'multi_190', from: [0, 0, 0], to: [16, 16, 16], rotation: [22.5, 22.5, 0] }],
+    })]);
+    const bad190MultiPath = path.join(tmpDir, 'bad_190_multi.json');
+    const bad190Multi = runFailCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: bad190MultiPath })]);
+    check(
+      'Recheck-6 N1 (1.9.0): multi-axis rotation [22.5, 22.5, 0] is rejected and creates no file',
+      bad190Multi.status !== 0 &&
+        /multi-axis rotation/i.test(`${bad190Multi.stdout}\n${bad190Multi.stderr}`) &&
+        !fs.existsSync(bad190MultiPath),
+    );
+
+    // N1(b): 1.21.6 positive — arbitrary 15° single-axis rotation within [-45, 45] succeeds as legacy axis/angle
+    runCli(['create_project', JSON.stringify({ name: 'java_1216_ok', format: 'java_block' })]);
+    runCli(['set_project_settings', JSON.stringify({ java_block_version: '1.21.6' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{
+        name: 'arbitrary_15deg',
+        from: [1, 0, 1],
+        to: [15, 16, 15],
+        origin: [8, 8, 8],
+        rotation: [15, 0, 0],
+        rescale: true,
+        shade: false,
+      }],
+    })]);
+    const health1216 = runCli(['validate_model', '{}']);
+    const out1216Path = path.join(tmpDir, 'java_1216_ok.json');
+    runCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: out1216Path })]);
+    const out1216 = JSON.parse(fs.readFileSync(out1216Path, 'utf8'));
+    check(
+      'Recheck-6 N1 & N2 (1.21.6): arbitrary 15° single-axis rotation succeeds as legacy axis/angle with rescale:true and shade:false',
+      health1216.valid === true &&
+        out1216.format_version === '1.21.6' &&
+        out1216.elements.length === 1 &&
+        out1216.elements[0].shade === false &&
+        out1216.elements[0].rotation?.axis === 'x' &&
+        out1216.elements[0].rotation?.angle === 15 &&
+        out1216.elements[0].rotation?.rescale === true &&
+        !('x' in (out1216.elements[0].rotation || {})),
+      JSON.stringify(out1216.elements[0]),
+    );
+
+    // N1(b) negative 1: 1.21.6 rejects 50° (> 45°)
+    runCli(['create_project', JSON.stringify({ name: 'java_1216_50deg', format: 'java_block' })]);
+    runCli(['set_project_settings', JSON.stringify({ java_block_version: '1.21.6' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'too_steep_50', from: [0, 0, 0], to: [16, 16, 16], rotation: [50, 0, 0] }],
+    })]);
+    const bad1216SteepHealth = runCli(['validate_model', '{}']);
+    const bad1216SteepPath = path.join(tmpDir, 'bad_1216_50.json');
+    const bad1216Steep = runFailCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: bad1216SteepPath })]);
+    check(
+      'Recheck-6 N1 (1.21.6): 50° rotation (> ±45°) is rejected by validate_model and export_model without writing a file',
+      bad1216SteepHealth.valid === false &&
+        bad1216Steep.status !== 0 &&
+        /too_steep_50[\s\S]*\[-45, 45\]/i.test(`${bad1216Steep.stdout}\n${bad1216Steep.stderr}`) &&
+        !fs.existsSync(bad1216SteepPath),
+    );
+
+    // N1(b) negative 2: 1.21.6 rejects multi-axis [15, 10, 0]
+    runCli(['create_project', JSON.stringify({ name: 'java_1216_multi', format: 'java_block' })]);
+    runCli(['set_project_settings', JSON.stringify({ java_block_version: '1.21.6' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'multi_1216', from: [0, 0, 0], to: [16, 16, 16], rotation: [15, 10, 0] }],
+    })]);
+    const bad1216MultiPath = path.join(tmpDir, 'bad_1216_multi.json');
+    const bad1216Multi = runFailCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: bad1216MultiPath })]);
+    check(
+      'Recheck-6 N1 (1.21.6): multi-axis rotation [15, 10, 0] is rejected without writing a file',
+      bad1216Multi.status !== 0 &&
+        /multi_1216[\s\S]*one rotation axis/i.test(`${bad1216Multi.stdout}\n${bad1216Multi.stderr}`) &&
+        !fs.existsSync(bad1216MultiPath),
+    );
+
+    // N1(c): 1.21.11 accepts multi-axis and >45° rotation using x/y/z + retains shade:false & rescale:true, while rejecting shade_direction_override
+    runCli(['create_project', JSON.stringify({ name: 'java_12111_ok', format: 'java_block' })]);
+    runCli(['set_project_settings', JSON.stringify({ java_block_version: '1.21.11' })]);
+    const bad12111ShadeDir = runFailCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'premature_override', from: [0, 0, 0], to: [16, 16, 16], shade_direction_override: 'up' }],
+    })]);
+    check(
+      'Recheck-6 N2 (1.21.11): non-empty shade_direction_override is explicitly rejected before 26.3',
+      bad12111ShadeDir.status !== 0 && /26\.3/i.test(`${bad12111ShadeDir.stdout}\n${bad12111ShadeDir.stderr}`),
+    );
+
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [
+        { name: 'multi_xyz', from: [2, 2, 2], to: [14, 14, 14], origin: [8, 8, 8], rotation: [15, 30, -10] },
+        { name: 'wide_60deg', from: [4, 0, 4], to: [12, 16, 12], origin: [8, 8, 8], rotation: [0, 60, 0], rescale: true, shade: false },
+      ],
+    })]);
+    const out12111Path = path.join(tmpDir, 'java_12111_ok.json');
+    runCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: out12111Path })]);
+    const out12111 = JSON.parse(fs.readFileSync(out12111Path, 'utf8'));
+    check(
+      'Recheck-6 N1 & N2 (1.21.11): multi-axis [15,30,-10] and 60° rotations export x/y/z representation with rescale:true and shade:false',
+      out12111.format_version === '1.21.11' &&
+        out12111.elements.length === 2 &&
+        out12111.elements[0].rotation?.x === 15 &&
+        out12111.elements[0].rotation?.y === 30 &&
+        out12111.elements[0].rotation?.z === -10 &&
+        !('axis' in (out12111.elements[0].rotation || {})) &&
+        out12111.elements[1].shade === false &&
+        out12111.elements[1].rotation?.y === 60 &&
+        out12111.elements[1].rotation?.rescale === true,
+      JSON.stringify(out12111.elements),
+    );
+
+    // N2 Probe 2 (26.3): shade_direction_override:"up", rescale:true, update_elements, .bbmodel round-trip, and explicit shade:false rejection
+    runCli(['create_project', JSON.stringify({ name: 'java_263_ok', format: 'java_block' })]);
+    runCli(['set_project_settings', JSON.stringify({ java_block_version: '26.3' })]);
+    const bad263LegacyShade = runFailCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'legacy_shade_cube', from: [0, 0, 0], to: [16, 16, 16], shade: false }],
+    })]);
+    check(
+      'Recheck-6 N2 (26.3): deprecated shade:false is explicitly rejected on 26.3 instead of silently dropped',
+      bad263LegacyShade.status !== 0 &&
+        /shade_direction_override/i.test(`${bad263LegacyShade.stdout}\n${bad263LegacyShade.stderr}`),
+    );
+
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [
+        { name: 'cap_up', from: [0, 8, 0], to: [16, 16, 16], shade_direction_override: 'up' },
+        { name: 'beam_263', from: [4, 0, 4], to: [12, 8, 12], origin: [8, 4, 8], rotation: [12, -55, 5], rescale: true, shade_direction_override: 'east' },
+      ],
+    })]);
+    const out263Path = path.join(tmpDir, 'java_263_ok.json');
+    runCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: out263Path })]);
+    const out263 = JSON.parse(fs.readFileSync(out263Path, 'utf8'));
+    check(
+      'Recheck-6 N2 (26.3): export emits shade_direction_override:"up"/"east" and x/y/z rotation.rescale:true without legacy shade',
+      out263.format_version === '26.3' &&
+        out263.elements.length === 2 &&
+        out263.elements[0].shade_direction_override === 'up' &&
+        !('shade' in out263.elements[0]) &&
+        out263.elements[1].shade_direction_override === 'east' &&
+        out263.elements[1].rotation?.x === 12 &&
+        out263.elements[1].rotation?.y === -55 &&
+        out263.elements[1].rotation?.z === 5 &&
+        out263.elements[1].rotation?.rescale === true,
+      JSON.stringify(out263.elements),
+    );
+
+    // Verify update_elements + .bbmodel save/open round-trip preserves shade_direction_override & rescale
+    runCli(['update_elements', JSON.stringify({
+      elements: [{ id: 'cap_up', shade_direction_override: 'north', rescale: true }],
+    })]);
+    const bb263Path = path.join(tmpDir, 'java_263_roundtrip.bbmodel');
+    runCli(['project_file', JSON.stringify({ action: 'save', path: bb263Path })]);
+    runCli(['project_file', JSON.stringify({ action: 'close', force: true })]);
+    runCli(['project_file', JSON.stringify({ action: 'open', path: bb263Path })]);
+    const out263RtPath = path.join(tmpDir, 'java_263_roundtrip.json');
+    runCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: out263RtPath })]);
+    const out263Rt = JSON.parse(fs.readFileSync(out263RtPath, 'utf8'));
+    check(
+      'Recheck-6 N2: update_elements and .bbmodel save/open round-trip preserve java_block_version, shade_direction_override, and rescale',
+      out263Rt.format_version === '26.3' &&
+        out263Rt.elements[0].shade_direction_override === 'north' &&
+        out263Rt.elements[0].rotation?.rescale === true &&
+        out263Rt.elements[1].shade_direction_override === 'east' &&
+        out263Rt.elements[1].rotation?.rescale === true,
+      JSON.stringify(out263Rt.elements),
+    );
+
+    // Cross-version upgrade guard: setting shade:false on 1.21.6 and later switching java_block_version to 26.3 rejects on export
+    runCli(['create_project', JSON.stringify({ name: 'upgrade_guard', format: 'java_block' })]);
+    runCli(['set_project_settings', JSON.stringify({ java_block_version: '1.21.6' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'old_unshaded', from: [0, 0, 0], to: [16, 16, 16], shade: false }],
+    })]);
+    runCli(['set_project_settings', JSON.stringify({ java_block_version: '26.3' })]);
+    const upgradeGuardPath = path.join(tmpDir, 'upgrade_guard.json');
+    const upgradeGuardExport = runFailCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: upgradeGuardPath })]);
+    check(
+      'Recheck-6 N2: upgrading a shade:false project from 1.21.6 to 26.3 fails export explicitly rather than silently dropping shade:false',
+      upgradeGuardExport.status !== 0 &&
+        /old_unshaded[\s\S]*shade_direction_override/i.test(`${upgradeGuardExport.stdout}\n${upgradeGuardExport.stderr}`) &&
+        !fs.existsSync(upgradeGuardPath),
+    );
+  }
 } catch (err) {
   console.error('HEADLESS AI TEST ERROR:', err);
   failures++;
