@@ -479,6 +479,375 @@ print(len(colors))
     'Headless export_model rejects unsupported mesh codec ("glb") with explicit error instead of silent Bedrock fallback',
     unsupportedGlb.status !== 0 && /requires a Blockbench Studio\/Desktop codec/i.test(`${unsupportedGlb.stdout}\n${unsupportedGlb.stderr}`),
   );
+
+  // Helper to decode filter-0 RGBA PNGs emitted by headless-engine for pixel-exact assertions
+  const readPngPixels = (pngFilePath) => {
+    const raw = fs.readFileSync(pngFilePath);
+    let pos = 8;
+    let width = 0;
+    let height = 0;
+    const idatChunks = [];
+    while (pos + 8 <= raw.length) {
+      const len = raw.readUInt32BE(pos);
+      const tag = raw.subarray(pos + 4, pos + 8).toString('ascii');
+      const data = raw.subarray(pos + 8, pos + 8 + len);
+      pos += 12 + len;
+      if (tag === 'IHDR') {
+        width = data.readUInt32BE(0);
+        height = data.readUInt32BE(4);
+      } else if (tag === 'IDAT') {
+        idatChunks.push(data);
+      } else if (tag === 'IEND') {
+        break;
+      }
+    }
+    const scan = zlib.inflateSync(Buffer.concat(idatChunks));
+    const stride = 1 + width * 4;
+    const rgba = Buffer.alloc(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      scan.copy(rgba, y * width * 4, y * stride + 1, y * stride + 1 + width * 4);
+    }
+    const pixelAt = (x, y) => {
+      const off = (y * width + x) * 4;
+      return [rgba[off], rgba[off + 1], rgba[off + 2], rgba[off + 3]];
+    };
+    return { width, height, rgba, pixelAt };
+  };
+
+  const exportFirstTex = (tag) => {
+    const dir = path.join(tmpDir, `texprobe_${tag}`);
+    fs.mkdirSync(dir, { recursive: true });
+    execFileSync(
+      process.execPath,
+      [callScript, '--images', dir, 'get_texture', '{}'],
+      {
+        cwd: root,
+        env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+        stdio: 'pipe',
+      },
+    );
+    return readPngPixels(path.join(dir, 'get_texture_0.png'));
+  };
+
+  // 8. Recheck-5 F1 pixel-exact regression suite across all paint_texture ops/options
+
+  // Probe 1: 64x64 dark atlas + red 4x4 patch [0..3,0..3] + bucket fill {at:[1,1], tolerance:0, color:"#00ff00"}
+  runCli(['create_project', JSON.stringify({ name: 'f1_fill_probe', format: 'free', texture_width: 64, texture_height: 64 })]);
+  runCli(['create_texture', JSON.stringify({ name: 'atlas', width: 64, height: 64, fill_color: '#111111' })]);
+  runCli(['paint_texture', JSON.stringify({
+    ops: [
+      { type: 'rect', from: [0, 0], to: [3, 3], color: '#ff0000' },
+      { type: 'fill', at: [1, 1], tolerance: 0, color: '#00ff00' },
+    ],
+  })]);
+  {
+    const img = exportFirstTex('fill');
+    let greenCount = 0;
+    let darkCount = 0;
+    let greenOutsidePatch = 0;
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 64; x++) {
+        const [r, g, b, a] = img.pixelAt(x, y);
+        if (r === 0 && g === 255 && b === 0 && a === 255) {
+          greenCount++;
+          if (x > 3 || y > 3) greenOutsidePatch++;
+        } else if (r === 17 && g === 17 && b === 17 && a === 255) {
+          darkCount++;
+        }
+      }
+    }
+    check(
+      'Recheck-5 F1: bucket fill {at:[1,1], tolerance:0} floods ONLY connected 4x4 patch (16 green, 4080 untouched dark)',
+      greenCount === 16 && greenOutsidePatch === 0 && darkCount === 4080,
+      `green=${greenCount}, outside=${greenOutsidePatch}, dark=${darkCount}`,
+    );
+  }
+
+  // Probe 2: strands vs noise (same target, seed, and colors) + strands direction & root band
+  const runSingleTexOp = (tag, opObj) => {
+    runCli(['create_project', JSON.stringify({ name: `f1_${tag}`, format: 'free', texture_width: 32, texture_height: 32 })]);
+    runCli(['create_texture', JSON.stringify({ name: 'surf', width: 32, height: 32, fill_color: '#1a202c' })]);
+    runCli(['paint_texture', JSON.stringify({ ops: [opObj] })]);
+    return exportFirstTex(tag);
+  };
+  {
+    const noiseImg = runSingleTexOp('noise', {
+      type: 'noise',
+      color: '#8b5a2b',
+      color2: '#f6e05e',
+      density: 0.2,
+      seed: 9,
+    });
+    const strandsDown = runSingleTexOp('strands_down', {
+      type: 'strands',
+      color: '#8b5a2b',
+      color2: '#f6e05e',
+      density: 0.2,
+      direction: 'down',
+      length: [0.25, 0.45],
+      root: 0.125,
+      root_color: '#2d1a0b',
+      seed: 9,
+    });
+    const strandsRight = runSingleTexOp('strands_right', {
+      type: 'strands',
+      color: '#8b5a2b',
+      color2: '#f6e05e',
+      density: 0.2,
+      direction: 'right',
+      length: [0.25, 0.45],
+      seed: 9,
+    });
+    const rootPixel = strandsDown.pixelAt(16, 31);
+    check(
+      'Recheck-5 F1: strands differs from noise on identical seed/colors, honours direction (down vs right), and paints root band',
+      !noiseImg.rgba.equals(strandsDown.rgba) &&
+        !strandsDown.rgba.equals(strandsRight.rgba) &&
+        rootPixel[0] === 0x2d && rootPixel[1] === 0x1a && rootPixel[2] === 0x0b,
+      `rootPixel=${JSON.stringify(rootPixel)}`,
+    );
+  }
+
+  // Probe 3: ellipse filled:true vs filled:false AND rect filled:false outline
+  {
+    const ellFilled = runSingleTexOp('ell_filled', {
+      type: 'ellipse',
+      center: [16, 16],
+      radius: [8, 8],
+      color: '#ff00ff',
+      filled: true,
+    });
+    const ellOutline = runSingleTexOp('ell_outline', {
+      type: 'ellipse',
+      center: [16, 16],
+      radius: [8, 8],
+      color: '#ff00ff',
+      filled: false,
+    });
+    const countMagenta = (img) => {
+      let n = 0;
+      for (let y = 0; y < img.height; y++) {
+        for (let x = 0; x < img.width; x++) {
+          const [r, g, b] = img.pixelAt(x, y);
+          if (r === 255 && g === 0 && b === 255) n++;
+        }
+      }
+      return n;
+    };
+    const filledCenter = ellFilled.pixelAt(16, 16);
+    const outlineCenter = ellOutline.pixelAt(16, 16);
+    check(
+      'Recheck-5 F1: ellipse filled:false draws hollow ring (center untouched) distinct from filled:true disc',
+      !ellFilled.rgba.equals(ellOutline.rgba) &&
+        filledCenter[0] === 255 &&
+        outlineCenter[0] === 0x1a &&
+        countMagenta(ellFilled) > countMagenta(ellOutline) * 2 &&
+        countMagenta(ellOutline) >= 24,
+      `filledCount=${countMagenta(ellFilled)}, outlineCount=${countMagenta(ellOutline)}`,
+    );
+
+    const rectOutline = runSingleTexOp('rect_outline', {
+      type: 'rect',
+      from: [4, 4],
+      to: [11, 11],
+      color: '#00ffff',
+      filled: false,
+    });
+    check(
+      'Recheck-5 F1: rect filled:false draws perimeter only and leaves interior untouched',
+      rectOutline.pixelAt(4, 4)[1] === 255 && rectOutline.pixelAt(7, 7)[1] === 0x20,
+    );
+  }
+
+  // Probe 4: gradient space:"face" vs space:"world" across stacked cubes at different Y heights
+  {
+    const buildStackedAndPaint = (spaceMode) => {
+      runCli(['create_project', JSON.stringify({ name: `grad_${spaceMode}`, format: 'bedrock', texture_width: 64, texture_height: 64 })]);
+      runCli(['add_cubes', JSON.stringify({
+        cubes: [
+          { name: 'lower_cube', from: [0, 0, 0], to: [8, 8, 8] },
+          { name: 'upper_cube', from: [0, 8, 0], to: [8, 16, 8] },
+        ],
+      })]);
+      runCli(['generate_texture_template', JSON.stringify({ name: 'stack_tex', rearrange_uv: true })]);
+      runCli(['paint_texture', JSON.stringify({
+        ops: [
+          {
+            type: 'gradient',
+            target: { element: '*', faces: ['north'] },
+            space: spaceMode,
+            stops: [
+              { at: 0, color: '#ffffff' },
+              { at: 1, color: '#000000' },
+            ],
+          },
+        ],
+      })]);
+      const full = exportFirstTex(`grad_full_${spaceMode}`);
+      const cropFace = (elName) => {
+        const dir = path.join(tmpDir, `crop_${spaceMode}_${elName}`);
+        fs.mkdirSync(dir, { recursive: true });
+        execFileSync(
+          process.execPath,
+          [callScript, '--images', dir, 'get_texture', JSON.stringify({ element: elName, face: 'north' })],
+          {
+            cwd: root,
+            env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+            stdio: 'pipe',
+          },
+        );
+        return readPngPixels(path.join(dir, 'get_texture_0.png'));
+      };
+      return { full, lower: cropFace('lower_cube'), upper: cropFace('upper_cube') };
+    };
+
+    const faceGrad = buildStackedAndPaint('face');
+    const worldGrad = buildStackedAndPaint('world');
+    const avgRed = (img) => {
+      let sum = 0;
+      for (let y = 0; y < img.height; y++) {
+        for (let x = 0; x < img.width; x++) sum += img.pixelAt(x, y)[0];
+      }
+      return sum / (img.width * img.height);
+    };
+    check(
+      'Recheck-5 F1: gradient space:"world" differs from space:"face" and places upper cube in bright half and lower cube in dark half',
+      !faceGrad.full.rgba.equals(worldGrad.full.rgba) &&
+        Math.abs(avgRed(faceGrad.upper) - avgRed(faceGrad.lower)) < 1 &&
+        avgRed(worldGrad.upper) > 170 &&
+        avgRed(worldGrad.lower) < 85,
+      `face=[${avgRed(faceGrad.upper).toFixed(1)}, ${avgRed(faceGrad.lower).toFixed(1)}] world=[${avgRed(worldGrad.upper).toFixed(1)}, ${avgRed(worldGrad.lower).toFixed(1)}]`,
+    );
+  }
+
+  // Probe 5: jagged_edge across edge:"top" | "left" | "bottom" | "right" + unsupported layer rejection
+  {
+    const cutEdge = (edge) => {
+      runCli(['create_project', JSON.stringify({ name: `jag_${edge}`, format: 'free', texture_width: 16, texture_height: 16 })]);
+      runCli(['create_texture', JSON.stringify({ name: 'card', width: 16, height: 16, fill_color: '#ffffff' })]);
+      runCli(['paint_texture', JSON.stringify({
+        ops: [{ type: 'jagged_edge', edge, depth: 5, min_depth: 2, tooth_width: 3, mode: 'erase', seed: 5 }],
+      })]);
+      return exportFirstTex(`jag_${edge}`);
+    };
+    const jagTop = cutEdge('top');
+    const jagLeft = cutEdge('left');
+    const jagBottom = cutEdge('bottom');
+    const jagRight = cutEdge('right');
+
+    const countTransparentInBand = (img, x0, y0, x1, y1) => {
+      let n = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          if (img.pixelAt(x, y)[3] === 0) n++;
+        }
+      }
+      return n;
+    };
+    check(
+      'Recheck-5 F1: jagged_edge honours edge:"top"|"left"|"bottom"|"right" with distinct directional silhouette cuts',
+      !jagTop.rgba.equals(jagLeft.rgba) &&
+        !jagTop.rgba.equals(jagBottom.rgba) &&
+        !jagLeft.rgba.equals(jagRight.rgba) &&
+        countTransparentInBand(jagTop, 0, 0, 16, 6) > 16 &&
+        countTransparentInBand(jagTop, 0, 10, 16, 16) === 0 &&
+        countTransparentInBand(jagLeft, 0, 0, 6, 16) > 16 &&
+        countTransparentInBand(jagLeft, 10, 0, 16, 16) === 0 &&
+        countTransparentInBand(jagBottom, 0, 10, 16, 16) > 16 &&
+        countTransparentInBand(jagBottom, 0, 0, 16, 6) === 0 &&
+        countTransparentInBand(jagRight, 10, 0, 16, 16) > 16 &&
+        countTransparentInBand(jagRight, 0, 0, 6, 16) === 0,
+    );
+
+    const layerUnsupported = spawnSync(
+      process.execPath,
+      [callScript, 'paint_texture', JSON.stringify({ layer: 'shading', ops: [{ type: 'rect', from: [0, 0], to: [2, 2], color: '#ff0000' }] })],
+      {
+        cwd: root,
+        env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+        encoding: 'utf8',
+      },
+    );
+    check(
+      'Recheck-5 F1: headless paint_texture rejects unsupported "layer" option explicitly instead of overwriting base bitmap',
+      layerUnsupported.status !== 0 && /Texture layers/i.test(`${layerUnsupported.stdout}\n${layerUnsupported.stderr}`),
+    );
+  }
+
+  // 9. Recheck-5 F2: Java block coordinate [-16, 32] & rotation [-45, 45] (22.5° step) validation + no artifact left on failure
+  {
+    // Default 16x16 java_block positive control WITHOUT generate_texture_template
+    runCli(['create_project', JSON.stringify({ name: 'valid_pillar', format: 'java_block' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'shaft', from: [2, 0, 2], to: [14, 16, 14], origin: [8, 8, 8], rotation: [0, -22.5, 0] }],
+    })]);
+    const validPillarOut = path.join(tmpDir, 'valid_pillar.json');
+    const validPillarRes = runCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: validPillarOut })]);
+    const validPillarDoc = JSON.parse(fs.readFileSync(validPillarOut, 'utf8'));
+    check(
+      'Recheck-5 F2 positive control: default 16x16 java_block with -22.5° rotation exports valid JSON',
+      validPillarRes.exported === true &&
+        validPillarDoc.elements.length === 1 &&
+        validPillarDoc.elements[0].rotation?.angle === -22.5,
+    );
+
+    // Exact Recheck-5 F2 reproduction: from:[-20,0,0], to:[40,16,16], rotation:[0,90,0]
+    runCli(['create_project', JSON.stringify({ name: 'bad_java_repro', format: 'java_block' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'oversize_rot90', from: [-20, 0, 0], to: [40, 16, 16], rotation: [0, 90, 0] }],
+    })]);
+    const badHealth = runCli(['validate_model', '{}']);
+    check(
+      'Recheck-5 F2: validate_model flags out-of-range coordinates and 90° rotation on java_block',
+      badHealth.valid === false && Array.isArray(badHealth.java_block_violations) && badHealth.java_block_violations.length >= 2,
+      JSON.stringify(badHealth),
+    );
+
+    const badSubdir = path.join(tmpDir, 'should_not_exist');
+    const badJavaPath = path.join(badSubdir, 'bad_java.json');
+    const badExport = spawnSync(
+      process.execPath,
+      [callScript, 'project_file', JSON.stringify({ action: 'export', format: 'java_block', path: badJavaPath })],
+      {
+        cwd: root,
+        env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+        encoding: 'utf8',
+      },
+    );
+    const badMsg = `${badExport.stdout}\n${badExport.stderr}`;
+    check(
+      'Recheck-5 F2: invalid java_block export ([-20,0,0]..[40,16,16], rot 90°) fails naming element & limits and creates NO file/dir',
+      badExport.status !== 0 &&
+        badMsg.includes('oversize_rot90') &&
+        badMsg.includes('[-16, 32]') &&
+        badMsg.includes('[-45, 45]') &&
+        !fs.existsSync(badJavaPath) &&
+        !fs.existsSync(badSubdir),
+      badMsg,
+    );
+
+    // Non-22.5°-step rotation (e.g. 15°) with valid coordinates also fails cleanly
+    runCli(['create_project', JSON.stringify({ name: 'bad_java_step', format: 'java_block' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'bad_step_cube', from: [0, 0, 0], to: [16, 16, 16], rotation: [15, 0, 0] }],
+    })]);
+    const badStepPath = path.join(tmpDir, 'bad_step.json');
+    const badStepExport = spawnSync(
+      process.execPath,
+      [callScript, 'project_file', JSON.stringify({ action: 'export', format: 'java_block', path: badStepPath })],
+      {
+        cwd: root,
+        env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+        encoding: 'utf8',
+      },
+    );
+    check(
+      'Recheck-5 F2: java_block rejects non-22.5°-step rotation (15°) and leaves no output file',
+      badStepExport.status !== 0 &&
+        /bad_step_cube[\s\S]*22\.5/i.test(`${badStepExport.stdout}\n${badStepExport.stderr}`) &&
+        !fs.existsSync(badStepPath),
+    );
+  }
 } catch (err) {
   console.error('HEADLESS AI TEST ERROR:', err);
   failures++;

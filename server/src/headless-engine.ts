@@ -146,6 +146,7 @@ interface HeadlessProject {
   model_identifier: string;
   texture_width: number;
   texture_height: number;
+  java_block_version?: string;
   groups: HeadlessGroup[];
   elements: HeadlessCube[];
   textures: HeadlessTexture[];
@@ -292,12 +293,73 @@ export function decodeRgbaPng(png: Buffer): { width: number; height: number; rgb
   return { width, height, rgba };
 }
 
+const CSS_NAMED_COLORS: Record<string, [number, number, number, number]> = {
+  transparent: [0, 0, 0, 0],
+  black: [0, 0, 0, 255],
+  white: [255, 255, 255, 255],
+  red: [255, 0, 0, 255],
+  lime: [0, 255, 0, 255],
+  green: [0, 128, 0, 255],
+  blue: [0, 0, 255, 255],
+  yellow: [255, 255, 0, 255],
+  cyan: [0, 255, 255, 255],
+  aqua: [0, 255, 255, 255],
+  magenta: [255, 0, 255, 255],
+  fuchsia: [255, 0, 255, 255],
+  silver: [192, 192, 192, 255],
+  gray: [128, 128, 128, 255],
+  grey: [128, 128, 128, 255],
+  maroon: [128, 0, 0, 255],
+  olive: [128, 128, 0, 255],
+  purple: [128, 0, 128, 255],
+  teal: [0, 128, 128, 255],
+  navy: [0, 0, 128, 255],
+  orange: [255, 165, 0, 255],
+  brown: [165, 42, 42, 255],
+  pink: [255, 192, 203, 255],
+  gold: [255, 215, 0, 255],
+  coral: [255, 127, 80, 255],
+  crimson: [220, 20, 60, 255],
+  indigo: [75, 0, 130, 255],
+  violet: [238, 130, 238, 255],
+  tan: [210, 180, 140, 255],
+  beige: [245, 245, 220, 255],
+  ivory: [255, 255, 240, 255],
+  khaki: [240, 230, 140, 255],
+  plum: [221, 160, 221, 255],
+  salmon: [250, 128, 114, 255],
+  sienna: [160, 82, 45, 255],
+  skyblue: [135, 206, 235, 255],
+  slategray: [112, 128, 144, 255],
+  slategrey: [112, 128, 144, 255],
+  steelblue: [70, 130, 180, 255],
+  tomato: [255, 99, 71, 255],
+  turquoise: [64, 224, 208, 255],
+  wheat: [245, 222, 179, 255],
+};
+
+/** Deterministic 0..1 hash matching plugin/src/util.ts hash01. */
+function hash01(a: number, b: number, seed: number): number {
+  let h = Math.imul(a + 1, 374761393) ^ Math.imul(b + 1, 668265263) ^ Math.imul((seed | 0) + 1, 951274213);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
 function parseColor(hexOrCss: string | undefined): [number, number, number, number] {
-  if (!hexOrCss) return [255, 255, 255, 255];
+  if (!hexOrCss) return [0, 0, 0, 255];
   const raw = String(hexOrCss).trim();
-  const rgbMatch = raw.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  const named = CSS_NAMED_COLORS[raw.toLowerCase()];
+  if (named) return [...named] as [number, number, number, number];
+
+  const rgbMatch = raw.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+%?))?\s*\)$/i);
   if (rgbMatch) {
-    const a = rgbMatch[4] !== undefined ? Math.max(0, Math.min(255, Math.round(Number(rgbMatch[4]) * (Number(rgbMatch[4]) <= 1 ? 255 : 1)))) : 255;
+    let a = 255;
+    if (rgbMatch[4] !== undefined) {
+      const aStr = rgbMatch[4];
+      const aNum = aStr.endsWith('%') ? parseFloat(aStr) / 100 : Number(aStr);
+      a = Math.max(0, Math.min(255, Math.round(aNum * 255)));
+    }
     return [
       Math.max(0, Math.min(255, Math.round(Number(rgbMatch[1])))),
       Math.max(0, Math.min(255, Math.round(Number(rgbMatch[2])))),
@@ -305,32 +367,72 @@ function parseColor(hexOrCss: string | undefined): [number, number, number, numb
       a,
     ];
   }
+
+  const hslMatch = raw.match(/^hsla?\(\s*([-\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%(?:\s*,\s*([\d.]+%?))?\s*\)$/i);
+  if (hslMatch) {
+    const h = (((Number(hslMatch[1]) % 360) + 360) % 360) / 360;
+    const s = Math.max(0, Math.min(1, Number(hslMatch[2]) / 100));
+    const l = Math.max(0, Math.min(1, Number(hslMatch[3]) / 100));
+    const hue2rgb = (p: number, q: number, t: number) => {
+      let tt = t;
+      if (tt < 0) tt += 1;
+      if (tt > 1) tt -= 1;
+      if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+      if (tt < 1 / 2) return q;
+      if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+      return p;
+    };
+    let r = l, g = l, b = l;
+    if (s !== 0) {
+      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+      const p = 2 * l - q;
+      r = hue2rgb(p, q, h + 1 / 3);
+      g = hue2rgb(p, q, h);
+      b = hue2rgb(p, q, h - 1 / 3);
+    }
+    let a = 255;
+    if (hslMatch[4] !== undefined) {
+      const aStr = hslMatch[4];
+      const aNum = aStr.endsWith('%') ? parseFloat(aStr) / 100 : Number(aStr);
+      a = Math.max(0, Math.min(255, Math.round(aNum * 255)));
+    }
+    return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), a];
+  }
+
   const s = raw.replace(/^#/, '');
-  if (s.length === 3) {
+  if (/^[0-9a-f]{3}$/i.test(s)) {
     return [
-      parseInt(s[0] + s[0], 16) || 0,
-      parseInt(s[1] + s[1], 16) || 0,
-      parseInt(s[2] + s[2], 16) || 0,
+      parseInt(s[0] + s[0], 16),
+      parseInt(s[1] + s[1], 16),
+      parseInt(s[2] + s[2], 16),
       255,
     ];
   }
-  if (s.length === 6) {
+  if (/^[0-9a-f]{4}$/i.test(s)) {
     return [
-      parseInt(s.slice(0, 2), 16) || 0,
-      parseInt(s.slice(2, 4), 16) || 0,
-      parseInt(s.slice(4, 6), 16) || 0,
+      parseInt(s[0] + s[0], 16),
+      parseInt(s[1] + s[1], 16),
+      parseInt(s[2] + s[2], 16),
+      parseInt(s[3] + s[3], 16),
+    ];
+  }
+  if (/^[0-9a-f]{6}$/i.test(s)) {
+    return [
+      parseInt(s.slice(0, 2), 16),
+      parseInt(s.slice(2, 4), 16),
+      parseInt(s.slice(4, 6), 16),
       255,
     ];
   }
-  if (s.length === 8) {
+  if (/^[0-9a-f]{8}$/i.test(s)) {
     return [
-      parseInt(s.slice(0, 2), 16) || 0,
-      parseInt(s.slice(2, 4), 16) || 0,
-      parseInt(s.slice(4, 6), 16) || 0,
-      parseInt(s.slice(6, 8), 16) || 255,
+      parseInt(s.slice(0, 2), 16),
+      parseInt(s.slice(2, 4), 16),
+      parseInt(s.slice(4, 6), 16),
+      parseInt(s.slice(6, 8), 16),
     ];
   }
-  return [200, 200, 200, 255];
+  throw new Error(`Invalid CSS color "${raw}"`);
 }
 
 function setPixel(tex: HeadlessTexture, x: number, y: number, rgba: [number, number, number, number]) {
@@ -437,6 +539,27 @@ function computeDefaultFaces(from: Vec3, to: Vec3, u0: number, v0: number): Reco
     west: { uv: [u0 + dz + dx, v0 + dz, u0 + dz * 2 + dx, v0 + dz + dy], texture: 0 },
     up: { uv: [u0 + dz + dx, v0 + dz, u0 + dz, v0], texture: 0 },
     down: { uv: [u0 + dz + dx * 2, v0, u0 + dz + dx, v0 + dz], texture: 0 },
+  };
+}
+
+function computePerFaceAutoUv(from: Vec3, to: Vec3, tw: number, th: number): Record<string, FaceUv> {
+  const clampX = (v: number) => Math.max(0, Math.min(tw, v));
+  const clampY = (v: number) => Math.max(0, Math.min(th, v));
+  const x0 = clampX(Math.min(from[0], to[0]));
+  const x1 = clampX(Math.max(from[0], to[0]));
+  const y0 = clampY(th - Math.max(from[1], to[1]));
+  const y1 = clampY(th - Math.min(from[1], to[1]));
+  const z0 = clampY(Math.min(from[2], to[2]));
+  const z1 = clampY(Math.max(from[2], to[2]));
+  const zx0 = clampX(Math.min(from[2], to[2]));
+  const zx1 = clampX(Math.max(from[2], to[2]));
+  return {
+    north: { uv: [clampX(tw - x1), y0, clampX(tw - x0), y1], texture: 0 },
+    south: { uv: [x0, y0, x1, y1], texture: 0 },
+    east: { uv: [clampX(tw - zx1), y0, clampX(tw - zx0), y1], texture: 0 },
+    west: { uv: [zx0, y0, zx1, y1], texture: 0 },
+    up: { uv: [x0, z0, x1, z1], texture: 0 },
+    down: { uv: [x0, clampY(th - z1), x1, clampY(th - z0)], texture: 0 },
   };
 }
 
@@ -735,6 +858,66 @@ function serializeBedrockGeo(proj: HeadlessProject): Record<string, any> {
   };
 }
 
+function validateJavaBlockElement(c: HeadlessCube, javaBlockVersion?: string): string[] {
+  const errors: string[] = [];
+  const dx = Math.abs(c.to[0] - c.from[0]);
+  const dy = Math.abs(c.to[1] - c.from[1]);
+  const dz = Math.abs(c.to[2] - c.from[2]);
+  if (dx < 1e-6 && dy < 1e-6 && dz < 1e-6) {
+    errors.push(`java_block element "${c.name}" is degenerate ([0, 0, 0] size at [${c.from.join(', ')}]).`);
+  }
+  for (let axis = 0; axis < 3; axis++) {
+    const fVal = c.from[axis];
+    const tVal = c.to[axis];
+    const axisName = ['X', 'Y', 'Z'][axis];
+    if (!Number.isFinite(fVal) || !Number.isFinite(tVal) || fVal < -16 - 1e-6 || fVal > 32 + 1e-6 || tVal < -16 - 1e-6 || tVal > 32 + 1e-6) {
+      errors.push(
+        `java_block element "${c.name}" has out-of-range ${axisName} coordinates (from=[${c.from.join(', ')}], to=[${c.to.join(', ')}]); ` +
+        `Minecraft Java block/item models require all element coordinates within [-16, 32].`,
+      );
+      break;
+    }
+    if (fVal > tVal + 1e-6) {
+      errors.push(
+        `java_block element "${c.name}" has inverted ${axisName} bounds (from[${axisName}]=${fVal} > to[${axisName}]=${tVal}); expected from <= to.`,
+      );
+      break;
+    }
+  }
+
+  const unrestrictedRotation = javaBlockVersion === '1.21.11' || javaBlockVersion === '26.3';
+  const [rx, ry, rz] = c.rotation || [0, 0, 0];
+  const nonZeroAxes = [
+    Math.abs(rx) > 1e-5 ? { axis: 'x', angle: rx } : null,
+    Math.abs(ry) > 1e-5 ? { axis: 'y', angle: ry } : null,
+    Math.abs(rz) > 1e-5 ? { axis: 'z', angle: rz } : null,
+  ].filter((x): x is { axis: string; angle: number } => Boolean(x));
+
+  if (!unrestrictedRotation) {
+    if (nonZeroAxes.length > 1) {
+      errors.push(
+        `java_block element "${c.name}" has multi-axis rotation [${rx}, ${ry}, ${rz}]; ` +
+        `Minecraft Java block/item JSON supports at most one rotation axis per element.`,
+      );
+    } else if (nonZeroAxes.length === 1) {
+      const { axis, angle } = nonZeroAxes[0];
+      const allowedSteps = [-45, -22.5, 0, 22.5, 45];
+      if (Math.abs(angle) > 45 + 1e-5) {
+        errors.push(
+          `java_block element "${c.name}" has out-of-range rotation angle ${angle}° on ${axis}-axis; ` +
+          `Minecraft Java block/item models require rotation angles within [-45, 45] (in 22.5° steps: -45, -22.5, 0, 22.5, 45).`,
+        );
+      } else if (!allowedSteps.some((step) => Math.abs(angle - step) <= 1e-4)) {
+        errors.push(
+          `java_block element "${c.name}" has unsupported rotation angle ${angle}° on ${axis}-axis; ` +
+          `Minecraft Java block/item models require 22.5° steps (-45, -22.5, 0, 22.5, 45).`,
+        );
+      }
+    }
+  }
+  return errors;
+}
+
 function serializeJavaBlock(proj: HeadlessProject): Record<string, any> {
   const tw = Math.max(1, proj.texture_width || 16);
   const th = Math.max(1, proj.texture_height || 16);
@@ -746,49 +929,61 @@ function serializeJavaBlock(proj: HeadlessProject): Record<string, any> {
       .replace(/[^a-z0-9_.-]+/g, '_')
       .replace(/^_+|_+$/g, '') || 'custom_block';
 
-  const elements = proj.elements
-    .filter((e) => e.type !== 'locator' && e.visibility !== false)
-    .map((c) => {
-      const faces: Record<string, any> = {};
-      for (const dir of ['north', 'east', 'south', 'west', 'up', 'down']) {
-        const f = c.faces[dir];
-        if (!f) continue;
-        faces[dir] = {
-          uv: [
-            Number((f.uv[0] * sx).toFixed(4)),
-            Number((f.uv[1] * sy).toFixed(4)),
-            Number((f.uv[2] * sx).toFixed(4)),
-            Number((f.uv[3] * sy).toFixed(4)),
-          ],
-          texture: '#0',
-        };
-      }
-      const el: Record<string, any> = {
-        name: c.name,
-        from: c.from,
-        to: c.to,
-        faces,
-      };
-      const [rx, ry, rz] = c.rotation || [0, 0, 0];
-      const nonZeroAxes = [
-        rx !== 0 ? { axis: 'x', angle: rx } : null,
-        ry !== 0 ? { axis: 'y', angle: ry } : null,
-        rz !== 0 ? { axis: 'z', angle: rz } : null,
-      ].filter((x): x is { axis: string; angle: number } => Boolean(x));
-      if (nonZeroAxes.length === 1) {
-        el.rotation = {
-          angle: nonZeroAxes[0].angle,
-          axis: nonZeroAxes[0].axis,
-          origin: c.origin,
-        };
-      } else if (nonZeroAxes.length > 1) {
+  const visibleCubes = proj.elements.filter((e) => e.type !== 'locator' && e.visibility !== false);
+  const allErrors: string[] = [];
+  for (const c of visibleCubes) {
+    allErrors.push(...validateJavaBlockElement(c, proj.java_block_version));
+  }
+  if (allErrors.length) {
+    throw new Error(allErrors.join(' '));
+  }
+
+  const unrestrictedRotation = proj.java_block_version === '1.21.11' || proj.java_block_version === '26.3';
+  const elements = visibleCubes.map((c) => {
+    const faces: Record<string, any> = {};
+    for (const dir of ['north', 'east', 'south', 'west', 'up', 'down']) {
+      const f = c.faces[dir];
+      if (!f) continue;
+      const rawUv = [f.uv[0] * sx, f.uv[1] * sy, f.uv[2] * sx, f.uv[3] * sy];
+      if (rawUv.some((v) => !Number.isFinite(v) || v < -1e-3 || v > 16 + 1e-3)) {
         throw new Error(
-          `java_block element "${c.name}" has multi-axis rotation [${rx}, ${ry}, ${rz}]; ` +
-          `Minecraft Java block/item JSON supports a single rotation axis per element.`,
+          `java_block element "${c.name}" face "${dir}" has out-of-bounds UV [${rawUv.map((v) => Number(v.toFixed(4))).join(', ')}]; ` +
+          `normalized Java block UVs must lie within [0, 16].`,
         );
       }
-      return el;
-    });
+      faces[dir] = {
+        uv: rawUv.map((v) => Number(Math.max(0, Math.min(16, v)).toFixed(4))),
+        texture: '#0',
+      };
+    }
+    const el: Record<string, any> = {
+      name: c.name,
+      from: c.from,
+      to: c.to,
+      faces,
+    };
+    const [rx, ry, rz] = c.rotation || [0, 0, 0];
+    const nonZeroAxes = [
+      Math.abs(rx) > 1e-5 ? { axis: 'x', angle: rx } : null,
+      Math.abs(ry) > 1e-5 ? { axis: 'y', angle: ry } : null,
+      Math.abs(rz) > 1e-5 ? { axis: 'z', angle: rz } : null,
+    ].filter((x): x is { axis: string; angle: number } => Boolean(x));
+    if (nonZeroAxes.length === 1 && (!unrestrictedRotation || [-45, -22.5, 0, 22.5, 45].some((s) => Math.abs(nonZeroAxes[0].angle - s) <= 1e-4))) {
+      el.rotation = {
+        angle: nonZeroAxes[0].angle,
+        axis: nonZeroAxes[0].axis,
+        origin: c.origin,
+      };
+    } else if (nonZeroAxes.length > 0 && unrestrictedRotation) {
+      el.rotation = {
+        origin: c.origin,
+        x: rx,
+        y: ry,
+        z: rz,
+      };
+    }
+    return el;
+  });
 
   return {
     credit: 'Made with BlockBenchLocal',
@@ -1016,8 +1211,9 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
     case 'create_project': {
       const name = String(params.name || 'untitled').trim();
       const format = String(params.format || 'bedrock');
-      const tw = Number(params.texture_width || params.resolution?.[0] || 64);
-      const th = Number(params.texture_height || params.resolution?.[1] || 64);
+      const defaultRes = format === 'java_block' || format === 'bedrock_block' ? 16 : 64;
+      const tw = Number(params.texture_width || params.resolution?.[0] || defaultRes);
+      const th = Number(params.texture_height || params.resolution?.[1] || defaultRes);
       currentProject = {
         name,
         format,
@@ -1061,8 +1257,15 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
       if (params.model_identifier) p.model_identifier = String(params.model_identifier);
       if (params.texture_width) p.texture_width = Number(params.texture_width);
       if (params.texture_height) p.texture_height = Number(params.texture_height);
+      if (params.java_block_version !== undefined) p.java_block_version = String(params.java_block_version);
       saveStateIfNeeded();
-      return { updated: true, name: p.name, model_identifier: p.model_identifier, resolution: [p.texture_width, p.texture_height] };
+      return {
+        updated: true,
+        name: p.name,
+        model_identifier: p.model_identifier,
+        resolution: [p.texture_width, p.texture_height],
+        java_block_version: p.java_block_version,
+      };
     }
 
     case 'close_project': {
@@ -1115,6 +1318,25 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
         const uvOffset: [number, number] = Array.isArray(item.uv_offset)
           ? [Number(item.uv_offset[0] || 0), Number(item.uv_offset[1] || 0)]
           : [0, 0];
+        const defaultBoxUv = p.format !== 'java_block' && p.format !== 'bedrock_block' && p.format !== 'free';
+        const boxUv = item.box_uv !== undefined ? Boolean(item.box_uv) : defaultBoxUv;
+        const computedFaces = boxUv
+          ? computeDefaultFaces(from, to, uvOffset[0], uvOffset[1])
+          : computePerFaceAutoUv(from, to, p.texture_width || 16, p.texture_height || 16);
+        if (item.faces && typeof item.faces === 'object') {
+          for (const fk of ['north', 'south', 'east', 'west', 'up', 'down']) {
+            const fSpec = item.faces[fk];
+            if (!fSpec) continue;
+            if (fSpec.enabled === false || fSpec.texture === null) {
+              delete computedFaces[fk];
+            } else if (Array.isArray(fSpec.uv) && fSpec.uv.length === 4) {
+              computedFaces[fk] = {
+                uv: [Number(fSpec.uv[0]), Number(fSpec.uv[1]), Number(fSpec.uv[2]), Number(fSpec.uv[3])],
+                texture: fSpec.texture ?? 0,
+              };
+            }
+          }
+        }
         const el: HeadlessCube = {
           uuid: randomUUID(),
           type: kind,
@@ -1126,10 +1348,10 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
           rotation: (Array.isArray(item.rotation) ? item.rotation.slice(0, 3) : [0, 0, 0]) as Vec3,
           inflate: Number(item.inflate || 0),
           mirror_uv: Boolean(item.mirror || item.mirror_uv),
-          box_uv: item.box_uv !== false,
+          box_uv: boxUv,
           uv_offset: uvOffset,
           visibility: item.visibility !== false,
-          faces: computeDefaultFaces(from, to, uvOffset[0], uvOffset[1]),
+          faces: computedFaces,
         };
         p.elements.push(el);
         added.push({ uuid: el.uuid, name: el.name, parent: el.parent });
@@ -1276,16 +1498,25 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
 
     case 'create_texture': {
       const p = mustProject();
-      const w = Number(params.width || p.texture_width || 64);
-      const h = Number(params.height || p.texture_height || 64);
-      const rgba = Buffer.alloc(w * h * 4, 0);
-      if (params.fill_color || params.color) {
-        const col = parseColor(params.fill_color || params.color);
-        for (let i = 0; i < w * h; i++) {
-          rgba[i * 4] = col[0];
-          rgba[i * 4 + 1] = col[1];
-          rgba[i * 4 + 2] = col[2];
-          rgba[i * 4 + 3] = col[3];
+      let w = Number(params.width || p.texture_width || 64);
+      let h = Number(params.height || p.texture_height || 64);
+      let rgba: Buffer;
+      if (params.data) {
+        const b64 = String(params.data).replace(/^data:image\/\w+;base64,/, '');
+        const decoded = decodeRgbaPng(Buffer.from(b64, 'base64'));
+        w = decoded.width;
+        h = decoded.height;
+        rgba = Buffer.from(decoded.rgba);
+      } else {
+        rgba = Buffer.alloc(w * h * 4, 0);
+        if (params.fill_color || params.color) {
+          const col = parseColor(params.fill_color || params.color);
+          for (let i = 0; i < w * h; i++) {
+            rgba[i * 4] = col[0];
+            rgba[i * 4 + 1] = col[1];
+            rgba[i * 4 + 2] = col[2];
+            rgba[i * 4 + 3] = col[3];
+          }
         }
       }
       const tex: HeadlessTexture = {
@@ -1370,8 +1601,93 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
 
     case 'get_texture': {
       const p = mustProject();
-      const tex = p.textures.find((t) => t.name === params.texture || t.uuid === params.texture || t.id === String(params.texture)) || p.textures[0];
-      if (!tex) throw new Error('No texture exists in project');
+      if (params.layer !== undefined) {
+        throw new Error(
+          `Texture layers ("layer": "${params.layer}") require a Blockbench Studio/Desktop window; ` +
+          `pure-Node headless textures use a single flat RGBA bitmap.`,
+        );
+      }
+      if (!p.textures.length) throw new Error('No texture exists in project');
+      const texQuery = params.id ?? params.texture;
+      let tex: HeadlessTexture | undefined;
+      if (texQuery !== undefined) {
+        const q = String(texQuery).toLowerCase();
+        tex = p.textures.find((t) => t.uuid === texQuery || t.name.toLowerCase() === q || t.id === String(texQuery));
+        if (!tex) throw new Error(`Texture "${texQuery}" not found`);
+      } else {
+        tex = p.textures[0];
+      }
+
+      if (params.element !== undefined) {
+        const elKey = String(params.element);
+        const groupKeys = new Set<string>();
+        for (const g of p.groups) {
+          if (g.uuid === elKey || g.name.toLowerCase() === elKey.toLowerCase()) {
+            groupKeys.add(g.name);
+            groupKeys.add(g.uuid);
+          }
+        }
+        let grown = true;
+        while (grown) {
+          grown = false;
+          for (const g of p.groups) {
+            if (g.parent && groupKeys.has(g.parent) && !groupKeys.has(g.uuid)) {
+              groupKeys.add(g.name);
+              groupKeys.add(g.uuid);
+              grown = true;
+            }
+          }
+        }
+        const cubes = elKey === '*' || elKey === '**'
+          ? p.elements.filter((e) => e.type !== 'locator')
+          : p.elements.filter(
+              (e) =>
+                e.type !== 'locator' &&
+                (e.uuid === elKey || e.name.toLowerCase() === elKey.toLowerCase() || (e.parent !== null && groupKeys.has(e.parent))),
+            );
+        if (!cubes.length) throw new Error(`No cubes matched element "${elKey}" in get_texture`);
+        const wantedFaces = params.faces === 'all'
+          ? ['north', 'south', 'east', 'west', 'up', 'down']
+          : Array.isArray(params.faces)
+            ? params.faces
+            : params.face
+              ? [params.face]
+              : ['north', 'south', 'east', 'west', 'up', 'down'];
+        const fx = tex.width / (p.texture_width || tex.width);
+        const fy = tex.height / (p.texture_height || tex.height);
+        const pad = Math.max(0, Number(params.padding ?? 0));
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const c of cubes) {
+          for (const fk of wantedFaces) {
+            const f = c.faces[fk];
+            if (!f) continue;
+            minX = Math.min(minX, Math.floor((Math.min(f.uv[0], f.uv[2]) - pad) * fx));
+            minY = Math.min(minY, Math.floor((Math.min(f.uv[1], f.uv[3]) - pad) * fy));
+            maxX = Math.max(maxX, Math.ceil((Math.max(f.uv[0], f.uv[2]) + pad) * fx));
+            maxY = Math.max(maxY, Math.ceil((Math.max(f.uv[1], f.uv[3]) + pad) * fy));
+          }
+        }
+        const cx0 = Math.max(0, Math.min(tex.width - 1, minX));
+        const cy0 = Math.max(0, Math.min(tex.height - 1, minY));
+        const cx1 = Math.max(cx0 + 1, Math.min(tex.width, maxX));
+        const cy1 = Math.max(cy0 + 1, Math.min(tex.height, maxY));
+        const cw = cx1 - cx0;
+        const ch = cy1 - cy0;
+        const cropped = Buffer.alloc(cw * ch * 4);
+        for (let y = 0; y < ch; y++) {
+          const srcRow = ((cy0 + y) * tex.width + cx0) * 4;
+          tex.rgba.copy(cropped, y * cw * 4, srcRow, srcRow + cw * 4);
+        }
+        const png = encodeRgbaPng(cw, ch, cropped);
+        return {
+          name: tex.name,
+          width: cw,
+          height: ch,
+          crop: [cx0, cy0, cw, ch],
+          __image: `data:image/png;base64,${png.toString('base64')}`,
+        };
+      }
+
       const png = encodeRgbaPng(tex.width, tex.height, tex.rgba);
       return {
         name: tex.name,
@@ -1383,86 +1699,41 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
 
     case 'paint_faces': {
       const p = mustProject();
+      if (params.layer !== undefined) {
+        throw new Error(
+          `Texture layers ("layer": "${params.layer}") require a Blockbench Studio/Desktop window; ` +
+          `pure-Node headless textures use a single flat RGBA bitmap.`,
+        );
+      }
       if (!p.textures.length) {
         await executeHeadlessCommand('generate_texture_template', { name: `${p.name}_tex` });
       }
-      const tex = p.textures[0];
-      const targets = Array.isArray(params.targets) ? params.targets : [params];
-      let painted = 0;
-
-      for (const item of targets) {
-        const elKey = String(item.element || item.target || '');
-        const matchingCubes = p.elements.filter(
-          (e) => e.name === elKey || e.uuid === elKey || e.parent === elKey,
-        );
-        const base = parseColor(item.color || '#7c8ba1');
-        const faceList = item.faces === 'all' || !item.faces
-          ? ['north', 'east', 'south', 'west', 'up', 'down']
-          : (Array.isArray(item.faces) ? item.faces : [item.faces]);
-
-        for (const c of matchingCubes) {
-          for (const fname of faceList) {
-            const f = c.faces[fname];
-            if (!f) continue;
-            // Subtle directional shading so 3D faces read cleanly!
-            const shade = fname === 'up' ? 1.08 : fname === 'down' ? 0.78 : (fname === 'east' || fname === 'west') ? 0.90 : 1.0;
-            const shaded: [number, number, number, number] = [
-              Math.min(255, Math.round(base[0] * shade)),
-              Math.min(255, Math.round(base[1] * shade)),
-              Math.min(255, Math.round(base[2] * shade)),
-              base[3],
-            ];
-            const x0 = Math.min(f.uv[0], f.uv[2]);
-            const y0 = Math.min(f.uv[1], f.uv[3]);
-            const w = Math.max(1, Math.abs(f.uv[2] - f.uv[0]));
-            const h = Math.max(1, Math.abs(f.uv[3] - f.uv[1]));
-            fillRect(tex, x0, y0, w, h, shaded);
-            painted++;
-          }
-        }
+      let tex = p.textures[0];
+      if (params.texture !== undefined) {
+        const q = String(params.texture).toLowerCase();
+        const found = p.textures.find((t) => t.uuid === params.texture || t.name.toLowerCase() === q || t.id === String(params.texture));
+        if (!found) throw new Error(`Texture "${params.texture}" not found`);
+        tex = found;
       }
-      saveStateIfNeeded();
-      return { painted_faces: painted, texture: tex.name };
-    }
 
-    case 'paint_texture': {
-      const p = mustProject();
-      if (!p.textures.length) {
-        await executeHeadlessCommand('create_texture', { name: `${p.name}_tex` });
-      }
-      const tex = p.textures.find((t) => t.name === params.texture || t.uuid === params.texture) || p.textures[0];
-      const rawOps = Array.isArray(params.ops)
-        ? params.ops
-        : Array.isArray(params.operations)
-          ? params.operations
-          : [params];
-
-      const blendPixel = (x: number, y: number, rgba: [number, number, number, number], opacityMul = 1) => {
-        const ix = Math.floor(x);
-        const iy = Math.floor(y);
-        if (ix < 0 || iy < 0 || ix >= tex.width || iy >= tex.height) return;
-        const off = (iy * tex.width + ix) * 4;
-        const srcA = Math.max(0, Math.min(1, (rgba[3] / 255) * opacityMul));
-        if (srcA >= 0.999) {
-          setPixel(tex, ix, iy, rgba);
-          return;
+      const validFaceKeys = new Set(['north', 'south', 'east', 'west', 'up', 'down']);
+      const resolveTargetCubes = (elKey: string): HeadlessCube[] => {
+        if (!elKey) throw new Error('paint_faces: each target needs an "element"');
+        if (elKey === '*' || elKey === '**') {
+          const all = p.elements.filter((e) => e.type !== 'locator');
+          if (!all.length) throw new Error('paint_faces: this model has no cubes');
+          return all;
         }
-        const dstA = tex.rgba[off + 3] / 255;
-        const outA = srcA + dstA * (1 - srcA);
-        if (outA <= 1e-6) return;
-        tex.rgba[off] = Math.round((rgba[0] * srcA + tex.rgba[off] * dstA * (1 - srcA)) / outA);
-        tex.rgba[off + 1] = Math.round((rgba[1] * srcA + tex.rgba[off + 1] * dstA * (1 - srcA)) / outA);
-        tex.rgba[off + 2] = Math.round((rgba[2] * srcA + tex.rgba[off + 2] * dstA * (1 - srcA)) / outA);
-        tex.rgba[off + 3] = Math.round(outA * 255);
-      };
-
-      const collectTargetCubes = (elKey: string): HeadlessCube[] => {
-        if (elKey === '*') return p.elements.filter((e) => e.type !== 'locator');
+        const lower = elKey.toLowerCase();
+        const directCube = p.elements.filter((e) => e.type !== 'locator' && (e.uuid === elKey || e.name.toLowerCase() === lower));
+        const matchedGroups = p.groups.filter((g) => g.uuid === elKey || g.name.toLowerCase() === lower);
+        if (!directCube.length && !matchedGroups.length) {
+          throw new Error(`paint_faces: no element or group found with id or name "${elKey}"`);
+        }
         const groupKeys = new Set<string>();
-        const queue = p.groups.filter((g) => g.name === elKey || g.uuid === elKey).map((g) => [g.name, g.uuid]);
-        for (const [gn, gu] of queue) {
-          groupKeys.add(gn);
-          groupKeys.add(gu);
+        for (const g of matchedGroups) {
+          groupKeys.add(g.name);
+          groupKeys.add(g.uuid);
         }
         let changed = true;
         while (changed) {
@@ -1475,199 +1746,724 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
             }
           }
         }
-        return p.elements.filter(
+        const cubes = p.elements.filter(
           (e) =>
             e.type !== 'locator' &&
-            (e.name === elKey || e.uuid === elKey || (e.parent !== null && groupKeys.has(e.parent))),
+            (e.uuid === elKey || e.name.toLowerCase() === lower || (e.parent !== null && groupKeys.has(e.parent))),
         );
+        if (!cubes.length) {
+          throw new Error(`paint_faces: group "${elKey}" holds no cubes`);
+        }
+        return cubes;
       };
 
-      const resolveBoxes = (op: Record<string, any>) => {
-        if (!op.target) {
-          return [{ x0: 0, y0: 0, w: tex.width, h: tex.height, normalized: false }];
-        }
-        const cubes = collectTargetCubes(String(op.target.element || '*'));
-        const faceList = op.target.faces === 'all'
+      const targets = Array.isArray(params.targets) ? params.targets : [params];
+      if (!targets.length) throw new Error('paint_faces: pass a non-empty "targets" array');
+
+      // Validate all targets up front before mutating pixels
+      const jobs: Array<{ x: number; y: number; w: number; h: number; rgba: [number, number, number, number]; opacity: number }> = [];
+      const fx = tex.width / (p.texture_width || tex.width);
+      const fy = tex.height / (p.texture_height || tex.height);
+
+      for (const item of targets) {
+        if (!item.color) throw new Error('paint_faces: each target needs a "color" (CSS string)');
+        const rgba = parseColor(item.color);
+        const opacity = item.opacity !== undefined ? Math.max(0, Math.min(1, Number(item.opacity))) : 1;
+        const elKey = String(item.element || item.target || '');
+        const matchingCubes = resolveTargetCubes(elKey);
+        const faceList = item.faces === 'all' || !item.faces
           ? ['north', 'east', 'south', 'west', 'up', 'down']
-          : Array.isArray(op.target.faces)
-            ? op.target.faces
-            : op.target.face
-              ? [op.target.face]
-              : ['north', 'east', 'south', 'west', 'up', 'down'];
-        const boxes: Array<{ x0: number; y0: number; w: number; h: number; normalized: boolean }> = [];
-        for (const c of cubes) {
-          for (const fn of faceList) {
-            const f = c.faces[fn];
-            if (!f) continue;
-            const x0 = Math.min(f.uv[0], f.uv[2]);
-            const y0 = Math.min(f.uv[1], f.uv[3]);
-            const w = Math.max(1, Math.abs(f.uv[2] - f.uv[0]));
-            const h = Math.max(1, Math.abs(f.uv[3] - f.uv[1]));
-            boxes.push({ x0, y0, w, h, normalized: true });
+          : (Array.isArray(item.faces) ? item.faces : [item.faces]);
+        for (const fn of faceList) {
+          if (!validFaceKeys.has(String(fn))) {
+            throw new Error(`paint_faces: invalid face "${fn}". Valid: north, south, east, west, up, down.`);
           }
         }
-        return boxes;
-      };
+        for (const c of matchingCubes) {
+          for (const fname of faceList) {
+            const f = c.faces[fname];
+            if (!f) continue;
+            const x = Math.round(Math.min(f.uv[0], f.uv[2]) * fx);
+            const y = Math.round(Math.min(f.uv[1], f.uv[3]) * fy);
+            const w = Math.max(1, Math.round(Math.abs(f.uv[2] - f.uv[0]) * fx));
+            const h = Math.max(1, Math.round(Math.abs(f.uv[3] - f.uv[1]) * fy));
+            jobs.push({ x, y, w, h, rgba, opacity });
+          }
+        }
+      }
 
-      let executed = 0;
-      for (const op of rawOps) {
-        const kind = String(op.type || op.op || 'rect');
-        const opacity = op.opacity !== undefined ? Math.max(0, Math.min(1, Number(op.opacity))) : 1;
-        const col = parseColor(op.color || '#ffffff');
-        const col2 = parseColor(op.color2 || op.color || '#000000');
-        const boxes = resolveBoxes(op);
-
-        for (const box of boxes) {
-          const mapX = (v: number) => (box.normalized ? box.x0 + v * box.w : v);
-          const mapY = (v: number) => (box.normalized ? box.y0 + v * box.h : v);
-          const rx0 = Array.isArray(op.from) ? Math.floor(mapX(Number(op.from[0]))) : Math.floor(Number(op.x ?? box.x0));
-          const ry0 = Array.isArray(op.from) ? Math.floor(mapY(Number(op.from[1]))) : Math.floor(Number(op.y ?? box.y0));
-          const rx1 = Array.isArray(op.to)
-            ? Math.ceil(mapX(Number(op.to[0])) + (box.normalized ? 0 : 1))
-            : op.width !== undefined || op.w !== undefined
-              ? rx0 + Math.max(1, Number(op.width ?? op.w))
-              : box.x0 + box.w;
-          const ry1 = Array.isArray(op.to)
-            ? Math.ceil(mapY(Number(op.to[1])) + (box.normalized ? 0 : 1))
-            : op.height !== undefined || op.h !== undefined
-              ? ry0 + Math.max(1, Number(op.height ?? op.h))
-              : box.y0 + box.h;
-          const sx = Math.max(0, Math.min(rx0, rx1));
-          const ex = Math.min(tex.width, Math.max(rx0, rx1));
-          const sy = Math.max(0, Math.min(ry0, ry1));
-          const ey = Math.min(tex.height, Math.max(ry0, ry1));
-
-          if (kind === 'fill_rect' || kind === 'rect' || kind === 'fill') {
-            const filled = op.filled !== false;
-            for (let y = sy; y < ey; y++) {
-              for (let x = sx; x < ex; x++) {
-                if (filled || x === sx || x === ex - 1 || y === sy || y === ey - 1) {
-                  blendPixel(x, y, col, opacity);
-                }
-              }
-            }
-          } else if (kind === 'clear') {
-            for (let y = sy; y < ey; y++) {
-              for (let x = sx; x < ex; x++) {
-                setPixel(tex, x, y, [0, 0, 0, 0]);
-              }
-            }
-          } else if (kind === 'pixel' || kind === 'set_pixel' || kind === 'pixels') {
-            if (Array.isArray(op.pixels)) {
-              for (const px of op.pixels) {
-                const pxX = Array.isArray(px) ? mapX(Number(px[0])) : Number(px.x ?? 0);
-                const pxY = Array.isArray(px) ? mapY(Number(px[1])) : Number(px.y ?? 0);
-                const pxCol = !Array.isArray(px) && px.color ? parseColor(px.color) : col;
-                blendPixel(pxX, pxY, pxCol, opacity);
-              }
+      for (const job of jobs) {
+        const sx = Math.max(0, job.x);
+        const sy = Math.max(0, job.y);
+        const ex = Math.min(tex.width, job.x + job.w);
+        const ey = Math.min(tex.height, job.y + job.h);
+        for (let py = sy; py < ey; py++) {
+          for (let px = sx; px < ex; px++) {
+            if (job.opacity >= 1 && job.rgba[3] === 255) {
+              setPixel(tex, px, py, job.rgba);
+            } else if (job.opacity >= 1) {
+              // Overwrite ( matching plugin ctx.clearRect + fillRect at opacity >= 1 )
+              setPixel(tex, px, py, job.rgba);
             } else {
-              blendPixel(Number(op.x ?? sx), Number(op.y ?? sy), col, opacity);
-            }
-          } else if (kind === 'line') {
-            const lx0 = Array.isArray(op.from) ? mapX(Number(op.from[0])) : Number(op.x1 ?? op.x ?? sx);
-            const ly0 = Array.isArray(op.from) ? mapY(Number(op.from[1])) : Number(op.y1 ?? op.y ?? sy);
-            const lx1 = Array.isArray(op.to) ? mapX(Number(op.to[0])) : Number(op.x2 ?? lx0);
-            const ly1 = Array.isArray(op.to) ? mapY(Number(op.to[1])) : Number(op.y2 ?? ly0);
-            const steps = Math.max(1, Math.ceil(Math.hypot(lx1 - lx0, ly1 - ly0)));
-            const halfT = Math.max(0, Math.floor((Number(op.thickness || 1) - 1) / 2));
-            for (let s = 0; s <= steps; s++) {
-              const cx = Math.round(lx0 + ((lx1 - lx0) * s) / steps);
-              const cy = Math.round(ly0 + ((ly1 - ly0) * s) / steps);
-              for (let dy = -halfT; dy <= halfT; dy++) {
-                for (let dx = -halfT; dx <= halfT; dx++) {
-                  blendPixel(cx + dx, cy + dy, col, opacity);
-                }
-              }
-            }
-          } else if (kind === 'ellipse') {
-            const cx = Array.isArray(op.center) ? mapX(Number(op.center[0])) : (sx + ex) * 0.5;
-            const cy = Array.isArray(op.center) ? mapY(Number(op.center[1])) : (sy + ey) * 0.5;
-            const radX = Array.isArray(op.radius)
-              ? Math.max(0.5, Number(op.radius[0]) * (box.normalized ? box.w : 1))
-              : Math.max(0.5, Number(op.radius ?? 1) * (box.normalized ? box.w : 1));
-            const radY = Array.isArray(op.radius)
-              ? Math.max(0.5, Number(op.radius[1]) * (box.normalized ? box.h : 1))
-              : Math.max(0.5, Number(op.radius ?? 1) * (box.normalized ? box.h : 1));
-            for (let y = Math.floor(cy - radY); y <= Math.ceil(cy + radY); y++) {
-              for (let x = Math.floor(cx - radX); x <= Math.ceil(cx + radX); x++) {
-                const d = ((x - cx) / radX) ** 2 + ((y - cy) / radY) ** 2;
-                if (d <= 1.0) blendPixel(x, y, col, opacity);
-              }
-            }
-          } else if (kind === 'gradient') {
-            const stops: Array<{ at: number; rgba: [number, number, number, number] }> = Array.isArray(op.stops) && op.stops.length
-              ? op.stops
-                  .map((st: any) => {
-                    const c = parseColor(st.color);
-                    if (st.opacity !== undefined) c[3] = Math.round(Math.max(0, Math.min(1, Number(st.opacity))) * 255);
-                    return { at: Number(st.at ?? 0), rgba: c };
-                  })
-                  .sort((a: any, b: any) => a.at - b.at)
-              : [
-                  { at: 0, rgba: col },
-                  { at: 1, rgba: col2 },
-                ];
-            const spanH = Math.max(1, ey - sy - 1);
-            for (let y = sy; y < ey; y++) {
-              const t = ey - sy <= 1 ? 0 : (y - sy) / spanH;
-              let s0 = stops[0];
-              let s1 = stops[stops.length - 1];
-              for (let i = 0; i < stops.length - 1; i++) {
-                if (t >= stops[i].at && t <= stops[i + 1].at) {
-                  s0 = stops[i];
-                  s1 = stops[i + 1];
-                  break;
-                }
-              }
-              const seg = s1.at - s0.at;
-              const u = seg <= 1e-6 ? 0 : Math.max(0, Math.min(1, (t - s0.at) / seg));
-              const mixed: [number, number, number, number] = [
-                Math.round(s0.rgba[0] + (s1.rgba[0] - s0.rgba[0]) * u),
-                Math.round(s0.rgba[1] + (s1.rgba[1] - s0.rgba[1]) * u),
-                Math.round(s0.rgba[2] + (s1.rgba[2] - s0.rgba[2]) * u),
-                Math.round(s0.rgba[3] + (s1.rgba[3] - s0.rgba[3]) * u),
-              ];
-              for (let x = sx; x < ex; x++) {
-                blendPixel(x, y, mixed, opacity);
-              }
-            }
-          } else if (kind === 'noise' || kind === 'strands' || kind === 'jagged_edge') {
-            let state = (Math.floor(Number(op.seed ?? 1)) >>> 0) || 1;
-            const nextRand = () => {
-              state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-              return state / 0x100000000;
-            };
-            if (kind === 'jagged_edge') {
-              const maxD = Math.max(1, Math.round(Number(op.depth ?? Math.max(1, (ey - sy) * 0.4))));
-              const minD = Math.max(0, Math.round(Number(op.min_depth ?? 0)));
-              const tw = Math.max(1, Math.round(Number(op.tooth_width ?? 2)));
-              const erase = op.mode !== 'color';
-              for (let x = sx; x < ex; x += tw) {
-                const cut = minD + Math.floor(nextRand() * Math.max(1, maxD - minD + 1));
-                for (let dx = 0; dx < tw && x + dx < ex; dx++) {
-                  for (let dy = 0; dy < cut && sy + dy < ey; dy++) {
-                    if (erase) setPixel(tex, x + dx, sy + dy, [0, 0, 0, 0]);
-                    else blendPixel(x + dx, sy + dy, col, opacity);
-                  }
-                }
-              }
-            } else {
-              const density = Math.max(0, Math.min(1, Number(op.density ?? 0.15)));
-              for (let y = sy; y < ey; y++) {
-                for (let x = sx; x < ex; x++) {
-                  if (nextRand() < density) {
-                    const pick = op.color2 && nextRand() < 0.5 ? col2 : col;
-                    blendPixel(x, y, pick, opacity);
-                  }
-                }
+              const off = (py * tex.width + px) * 4;
+              const srcA = Math.max(0, Math.min(1, (job.rgba[3] / 255) * job.opacity));
+              const dstA = tex.rgba[off + 3] / 255;
+              const outA = srcA + dstA * (1 - srcA);
+              if (outA > 1e-6) {
+                tex.rgba[off] = Math.round((job.rgba[0] * srcA + tex.rgba[off] * dstA * (1 - srcA)) / outA);
+                tex.rgba[off + 1] = Math.round((job.rgba[1] * srcA + tex.rgba[off + 1] * dstA * (1 - srcA)) / outA);
+                tex.rgba[off + 2] = Math.round((job.rgba[2] * srcA + tex.rgba[off + 2] * dstA * (1 - srcA)) / outA);
+                tex.rgba[off + 3] = Math.round(outA * 255);
               }
             }
           }
-          executed++;
         }
       }
       saveStateIfNeeded();
-      return { painted_operations: rawOps.length, executed_targets: executed, texture: tex.name };
+      return { painted_faces: jobs.length, painted: jobs.length, texture: tex.name };
+    }
+
+    case 'paint_texture': {
+      const p = mustProject();
+      if (params.layer !== undefined) {
+        throw new Error(
+          `Texture layers ("layer": "${params.layer}") require a Blockbench Studio/Desktop window; ` +
+          `pure-Node headless textures use a single flat RGBA bitmap.`,
+        );
+      }
+      const rawOps = Array.isArray(params.ops)
+        ? params.ops
+        : Array.isArray(params.operations)
+          ? params.operations
+          : null;
+      if (!rawOps || !rawOps.length) {
+        throw new Error('paint_texture: pass a non-empty "ops" array.');
+      }
+
+      if (!p.textures.length) {
+        await executeHeadlessCommand('create_texture', { name: `${p.name}_tex` });
+      }
+      let tex = p.textures[0];
+      if (params.texture !== undefined) {
+        const q = String(params.texture).toLowerCase();
+        const found = p.textures.find((t) => t.uuid === params.texture || t.name.toLowerCase() === q || t.id === String(params.texture));
+        if (!found) throw new Error(`Texture "${params.texture}" not found`);
+        tex = found;
+      }
+
+      // Model-space Y extent across all non-locator cubes for gradient space: "world"
+      const modelY: [number, number] = (() => {
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (const el of p.elements) {
+          if (el.type === 'locator') continue;
+          lo = Math.min(lo, el.from[1], el.to[1]);
+          hi = Math.max(hi, el.from[1], el.to[1]);
+        }
+        return Number.isFinite(lo) && hi > lo ? [lo, hi] : [0, 1];
+      })();
+
+      const validFaceKeys = new Set(['north', 'south', 'east', 'west', 'up', 'down']);
+      const collectTargetCubes = (elKey: string, label: string): HeadlessCube[] => {
+        if (!elKey) throw new Error(`${label}: missing target.element`);
+        if (elKey === '*' || elKey === '**') {
+          const all = p.elements.filter((e) => e.type !== 'locator');
+          if (!all.length) throw new Error(`${label}: this model has no cubes`);
+          return all;
+        }
+        const lower = elKey.toLowerCase();
+        const directCubes = p.elements.filter((e) => e.type !== 'locator' && (e.uuid === elKey || e.name.toLowerCase() === lower));
+        const matchedGroups = p.groups.filter((g) => g.uuid === elKey || g.name.toLowerCase() === lower);
+        if (!directCubes.length && !matchedGroups.length) {
+          throw new Error(`${label}: no element or group found with id or name "${elKey}"`);
+        }
+        const groupKeys = new Set<string>();
+        for (const g of matchedGroups) {
+          groupKeys.add(g.name);
+          groupKeys.add(g.uuid);
+        }
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const g of p.groups) {
+            if (g.parent && groupKeys.has(g.parent) && !groupKeys.has(g.uuid)) {
+              groupKeys.add(g.name);
+              groupKeys.add(g.uuid);
+              changed = true;
+            }
+          }
+        }
+        const cubes = p.elements.filter(
+          (e) =>
+            e.type !== 'locator' &&
+            (e.uuid === elKey || e.name.toLowerCase() === lower || (e.parent !== null && groupKeys.has(e.parent))),
+        );
+        if (!cubes.length) {
+          throw new Error(`${label}: group "${elKey}" holds no cubes`);
+        }
+        return cubes;
+      };
+
+      type HeadlessFaceGeo = {
+        rect: [number, number, number, number];
+        worldY: [number, number];
+        vFlipped: boolean;
+      };
+
+      type PreparedHeadlessOp = {
+        op: Record<string, any>;
+        kind: string;
+        opacity: number;
+        col: [number, number, number, number];
+        col2: [number, number, number, number];
+        rootCol: [number, number, number, number];
+        stops: Array<{ at: number; rgba: [number, number, number, number] }>;
+        map: (pt: number[]) => [number, number];
+        mapPoint: (pt: number[]) => [number, number];
+        geo: HeadlessFaceGeo | null;
+      };
+
+      const fx = tex.width / (p.texture_width || tex.width);
+      const fy = tex.height / (p.texture_height || tex.height);
+
+      // Expand multi-face / group targets into per-face ops (matching plugin/src/handlers/paint.ts)
+      const expandedOps: Array<{ op: Record<string, any>; cube?: HeadlessCube; faceKey?: string; index: number }> = [];
+      rawOps.forEach((rawOp: any, idx: number) => {
+        const label = `ops[${idx}]`;
+        const t = rawOp && rawOp.target;
+        if (!t) {
+          expandedOps.push({ op: rawOp, index: idx });
+          return;
+        }
+        if (!t.face && !t.faces) {
+          throw new Error(`${label}: "target" needs "face" (one key) or "faces" ("all" or a list of keys).`);
+        }
+        const cubes = collectTargetCubes(String(t.element || ''), label);
+        const wanted = t.faces
+          ? (t.faces === 'all' ? ['north', 'south', 'east', 'west', 'up', 'down'] : t.faces)
+          : [t.face];
+        if (!Array.isArray(wanted) || !wanted.length) {
+          throw new Error(`${label}: "target.faces" must be "all" or a non-empty array of face keys.`);
+        }
+        let matched = 0;
+        for (const fk of wanted) {
+          if (!validFaceKeys.has(String(fk))) {
+            throw new Error(`${label}: invalid cube face "${fk}". Valid: north, south, east, west, up, down.`);
+          }
+        }
+        for (const c of cubes) {
+          for (const fk of wanted) {
+            if (!c.faces[fk]) continue;
+            matched++;
+            expandedOps.push({ op: rawOp, cube: c, faceKey: String(fk), index: idx });
+          }
+        }
+        if (!matched) {
+          throw new Error(`${label}: no paintable faces matched ${JSON.stringify(wanted)} on "${t.element}".`);
+        }
+      });
+
+      const validTypes = new Set(['pixel', 'line', 'rect', 'ellipse', 'fill', 'gradient', 'clear', 'jagged_edge', 'noise', 'strands']);
+
+      // Validate and prepare EVERY op before touching any pixel on tex.rgba
+      const prepared: PreparedHeadlessOp[] = expandedOps.map(({ op, cube, faceKey, index }) => {
+        const rawKind = String(op.type || op.op || '');
+        const kind = rawKind === 'fill_rect' ? 'rect' : rawKind === 'set_pixel' || rawKind === 'pixels' ? 'pixel' : rawKind;
+        const label = `ops[${index}] (${kind || 'unknown'})`;
+        if (!validTypes.has(kind)) {
+          throw new Error(`Unknown paint op type "${rawKind}" at ops[${index}]. Valid: ${[...validTypes].join(', ')}.`);
+        }
+        if ((kind === 'line' || kind === 'rect' || kind === 'clear') && (!Array.isArray(op.from) || !Array.isArray(op.to))) {
+          throw new Error(`${label} needs "from" and "to".`);
+        }
+        if (kind === 'ellipse' && !Array.isArray(op.center)) {
+          throw new Error(`${label} needs "center".`);
+        }
+        if (kind === 'fill' && !Array.isArray(op.at)) {
+          throw new Error(`${label} needs "at".`);
+        }
+        if (kind === 'pixel' && !Array.isArray(op.pixels)) {
+          throw new Error(`${label} needs "pixels": [[x,y],...].`);
+        }
+        if (op.space !== undefined && op.space !== 'face' && op.space !== 'world') {
+          throw new Error(`${label}: "space" must be "face" (default) or "world".`);
+        }
+        if (op.space === 'world' && kind !== 'gradient') {
+          throw new Error(`${label}: space "world" is only supported by the gradient op.`);
+        }
+        if (op.space === 'world' && !cube) {
+          throw new Error(`${label}: space "world" needs a face "target" — it derives the sweep from that face's world position.`);
+        }
+        if (kind === 'jagged_edge' && op.edge !== undefined && !['top', 'bottom', 'left', 'right'].includes(String(op.edge))) {
+          throw new Error(`${label}: "edge" must be top, bottom, left or right.`);
+        }
+        if (kind === 'strands' && op.direction !== undefined && !['down', 'up', 'left', 'right'].includes(String(op.direction))) {
+          throw new Error(`${label}: strands "direction" must be down, up, left or right.`);
+        }
+
+        const opacity = op.opacity !== undefined ? Math.max(0, Math.min(1, Number(op.opacity))) : 1;
+        const col = parseColor(op.color || '#000000');
+        const col2 = op.color2 !== undefined
+          ? parseColor(op.color2)
+          : kind === 'strands'
+            ? ([255, 255, 255, 255] as [number, number, number, number])
+            : ([0, 0, 0, 0] as [number, number, number, number]);
+        const rootCol = op.root_color !== undefined ? parseColor(op.root_color) : col;
+
+        let stops: Array<{ at: number; rgba: [number, number, number, number] }> = [];
+        if (kind === 'gradient') {
+          if (op.stops !== undefined) {
+            if (!Array.isArray(op.stops) || !op.stops.length) {
+              throw new Error(`${label}: "stops" must be a non-empty array of {at, color, opacity?}.`);
+            }
+            stops = op.stops
+              .map((st: any) => {
+                if (typeof st?.at !== 'number' || !st.color) {
+                  throw new Error(`${label}: every entry in "stops" needs a numeric "at" and a "color".`);
+                }
+                const c = parseColor(st.color);
+                if (st.opacity !== undefined) {
+                  c[3] = Math.round(c[3] * Math.max(0, Math.min(1, Number(st.opacity))));
+                }
+                return { at: Math.max(0, Math.min(1, Number(st.at))), rgba: c };
+              })
+              .sort((a: any, b: any) => a.at - b.at);
+          } else {
+            stops = [
+              { at: 0, rgba: col },
+              { at: 1, rgba: col2 },
+            ];
+          }
+        }
+
+        if (cube && faceKey) {
+          const face = cube.faces[faceKey];
+          const x1 = Math.min(face.uv[0], face.uv[2]) * fx;
+          const y1 = Math.min(face.uv[1], face.uv[3]) * fy;
+          const w = Math.abs(face.uv[2] - face.uv[0]) * fx;
+          const h = Math.abs(face.uv[3] - face.uv[1]) * fy;
+          const lo = Math.min(cube.from[1], cube.to[1]);
+          const hi = Math.max(cube.from[1], cube.to[1]);
+          const worldY: [number, number] = faceKey === 'up' ? [hi, hi] : faceKey === 'down' ? [lo, lo] : [lo, hi];
+          const geo: HeadlessFaceGeo = {
+            rect: [Math.round(x1), Math.round(y1), Math.max(1, Math.round(w)), Math.max(1, Math.round(h))],
+            worldY,
+            vFlipped: face.uv[1] > face.uv[3],
+          };
+          const map = (pt: number[]): [number, number] => [Math.round(x1 + pt[0] * w), Math.round(y1 + pt[1] * h)];
+          const mapPoint = (pt: number[]): [number, number] => [
+            Math.round(geo.rect[0] + pt[0] * Math.max(0, geo.rect[2] - 1)),
+            Math.round(geo.rect[1] + pt[1] * Math.max(0, geo.rect[3] - 1)),
+          ];
+          return { op, kind, opacity, col, col2, rootCol, stops, map, mapPoint, geo };
+        }
+        const map = (pt: number[]): [number, number] => [Math.round(pt[0]), Math.round(pt[1])];
+        return { op, kind, opacity, col, col2, rootCol, stops, map, mapPoint: map, geo: null };
+      });
+
+      const isOutlineOp = (op: Record<string, any>): boolean =>
+        op.filled === false || (op.filled == null && op.thickness != null);
+
+      const sampleGradientStops = (
+        stops: Array<{ at: number; rgba: [number, number, number, number] }>,
+        rawT: number,
+      ): [number, number, number, number] => {
+        const t = Math.max(0, Math.min(1, rawT));
+        if (t <= stops[0].at) return [...stops[0].rgba] as [number, number, number, number];
+        const last = stops[stops.length - 1];
+        if (t >= last.at) return [...last.rgba] as [number, number, number, number];
+        for (let i = 1; i < stops.length; i++) {
+          if (t > stops[i].at) continue;
+          const a = stops[i - 1];
+          const b = stops[i];
+          const f = b.at - a.at > 1e-6 ? (t - a.at) / (b.at - a.at) : 0;
+          const a0 = a.rgba[3] / 255;
+          const a1 = b.rgba[3] / 255;
+          const outA = a0 + (a1 - a0) * f;
+          if (outA <= 1e-6) return [0, 0, 0, 0];
+          // Premultiplied-alpha interpolation matching HTML5 Canvas createLinearGradient
+          const r = (a.rgba[0] * a0 * (1 - f) + b.rgba[0] * a1 * f) / outA;
+          const g = (a.rgba[1] * a0 * (1 - f) + b.rgba[1] * a1 * f) / outA;
+          const bl = (a.rgba[2] * a0 * (1 - f) + b.rgba[2] * a1 * f) / outA;
+          return [Math.round(r), Math.round(g), Math.round(bl), Math.round(outA * 255)];
+        }
+        return [...last.rgba] as [number, number, number, number];
+      };
+
+      for (const item of prepared) {
+        const { op, kind, opacity, col, col2, rootCol, stops, map, mapPoint, geo } = item;
+
+        // Compute active clip window (explicit op.clip intersected with face rect / texture bounds)
+        let clipX0 = geo ? Math.max(0, geo.rect[0]) : 0;
+        let clipY0 = geo ? Math.max(0, geo.rect[1]) : 0;
+        let clipX1 = geo ? Math.min(tex.width, geo.rect[0] + geo.rect[2]) : tex.width;
+        let clipY1 = geo ? Math.min(tex.height, geo.rect[1] + geo.rect[3]) : tex.height;
+        if (op.clip && Array.isArray(op.clip.from) && Array.isArray(op.clip.to)) {
+          const [ux0, uy0] = map(op.clip.from);
+          const [ux1, uy1] = map(op.clip.to);
+          const pad = geo ? 0 : 1;
+          clipX0 = Math.max(clipX0, Math.min(ux0, ux1));
+          clipY0 = Math.max(clipY0, Math.min(uy0, uy1));
+          clipX1 = Math.min(clipX1, Math.max(ux0, ux1) + pad);
+          clipY1 = Math.min(clipY1, Math.max(uy0, uy1) + pad);
+        }
+
+        const plotPixel = (x: number, y: number, rgba: [number, number, number, number], alphaMul = opacity) => {
+          const ix = Math.floor(x);
+          const iy = Math.floor(y);
+          if (ix < clipX0 || iy < clipY0 || ix >= clipX1 || iy >= clipY1) return;
+          const off = (iy * tex.width + ix) * 4;
+          const srcA = Math.max(0, Math.min(1, (rgba[3] / 255) * alphaMul));
+          if (srcA >= 0.999) {
+            tex.rgba[off] = rgba[0];
+            tex.rgba[off + 1] = rgba[1];
+            tex.rgba[off + 2] = rgba[2];
+            tex.rgba[off + 3] = 255;
+            return;
+          }
+          if (srcA <= 1e-6) return;
+          const dstA = tex.rgba[off + 3] / 255;
+          const outA = srcA + dstA * (1 - srcA);
+          if (outA <= 1e-6) return;
+          tex.rgba[off] = Math.round((rgba[0] * srcA + tex.rgba[off] * dstA * (1 - srcA)) / outA);
+          tex.rgba[off + 1] = Math.round((rgba[1] * srcA + tex.rgba[off + 1] * dstA * (1 - srcA)) / outA);
+          tex.rgba[off + 2] = Math.round((rgba[2] * srcA + tex.rgba[off + 2] * dstA * (1 - srcA)) / outA);
+          tex.rgba[off + 3] = Math.round(outA * 255);
+        };
+
+        const erasePixel = (x: number, y: number) => {
+          const ix = Math.floor(x);
+          const iy = Math.floor(y);
+          if (ix < clipX0 || iy < clipY0 || ix >= clipX1 || iy >= clipY1) return;
+          const off = (iy * tex.width + ix) * 4;
+          tex.rgba[off] = 0;
+          tex.rgba[off + 1] = 0;
+          tex.rgba[off + 2] = 0;
+          tex.rgba[off + 3] = 0;
+        };
+
+        const plotRect = (rx: number, ry: number, rw: number, rh: number, rgba: [number, number, number, number], alphaMul = opacity) => {
+          const xStart = Math.max(clipX0, Math.floor(rx));
+          const yStart = Math.max(clipY0, Math.floor(ry));
+          const xEnd = Math.min(clipX1, Math.floor(rx + rw));
+          const yEnd = Math.min(clipY1, Math.floor(ry + rh));
+          for (let py = yStart; py < yEnd; py++) {
+            for (let px = xStart; px < xEnd; px++) {
+              plotPixel(px, py, rgba, alphaMul);
+            }
+          }
+        };
+
+        const eraseRect = (rx: number, ry: number, rw: number, rh: number) => {
+          const xStart = Math.max(clipX0, Math.floor(rx));
+          const yStart = Math.max(clipY0, Math.floor(ry));
+          const xEnd = Math.min(clipX1, Math.floor(rx + rw));
+          const yEnd = Math.min(clipY1, Math.floor(ry + rh));
+          for (let py = yStart; py < yEnd; py++) {
+            for (let px = xStart; px < xEnd; px++) {
+              erasePixel(px, py);
+            }
+          }
+        };
+
+        if (kind === 'pixel') {
+          for (const pt of op.pixels) {
+            const [px, py] = mapPoint(pt);
+            plotPixel(px, py, col, opacity);
+          }
+        } else if (kind === 'line') {
+          const [x0, y0] = mapPoint(op.from);
+          const [x1, y1] = mapPoint(op.to);
+          const t = Math.max(1, Math.round(Number(op.thickness ?? 1)));
+          const half = Math.floor((t - 1) / 2);
+          // Integer Bresenham matching plugin/src/handlers/paintops.ts
+          const stamped = new Set<number>();
+          let x = x0;
+          let y = y0;
+          const dx = Math.abs(x1 - x0);
+          const dy = -Math.abs(y1 - y0);
+          const sxStep = x0 < x1 ? 1 : -1;
+          const syStep = y0 < y1 ? 1 : -1;
+          let err = dx + dy;
+          for (;;) {
+            for (let oy = 0; oy < t; oy++) {
+              for (let ox = 0; ox < t; ox++) {
+                const px = x - half + ox;
+                const py = y - half + oy;
+                if (px >= clipX0 && py >= clipY0 && px < clipX1 && py < clipY1) {
+                  stamped.add(py * tex.width + px);
+                }
+              }
+            }
+            if (x === x1 && y === y1) break;
+            const e2 = 2 * err;
+            if (e2 >= dy) {
+              err += dy;
+              x += sxStep;
+            }
+            if (e2 <= dx) {
+              err += dx;
+              y += syStep;
+            }
+          }
+          for (const idx of stamped) {
+            plotPixel(idx % tex.width, Math.floor(idx / tex.width), col, opacity);
+          }
+        } else if (kind === 'rect') {
+          const [x0, y0] = map(op.from);
+          const [x1, y1] = map(op.to);
+          const rx = Math.min(x0, x1);
+          const ry = Math.min(y0, y1);
+          const rw = Math.abs(x1 - x0) + (geo ? 0 : 1);
+          const rh = Math.abs(y1 - y0) + (geo ? 0 : 1);
+          if (isOutlineOp(op)) {
+            const t = Math.max(1, Math.round(Number(op.thickness ?? 1)));
+            for (let py = ry; py < ry + rh; py++) {
+              for (let px = rx; px < rx + rw; px++) {
+                if (py < ry + t || py >= ry + rh - t || px < rx + t || px >= rx + rw - t) {
+                  plotPixel(px, py, col, opacity);
+                }
+              }
+            }
+          } else {
+            plotRect(rx, ry, rw, rh, col, opacity);
+          }
+        } else if (kind === 'ellipse') {
+          const [cx, cy] = map(op.center);
+          const scaleX = geo ? geo.rect[2] : 1;
+          const scaleY = geo ? geo.rect[3] : 1;
+          const rawRx = Array.isArray(op.radius) ? Number(op.radius[0]) : Number(op.radius ?? (geo ? 0.25 : 4));
+          const rawRy = Array.isArray(op.radius) ? Number(op.radius[1]) : Number(op.radius ?? (geo ? 0.25 : 4));
+          const rx = Math.max(0.5, rawRx * scaleX);
+          const ry = Math.max(0.5, rawRy * scaleY);
+          const outline = isOutlineOp(op);
+          const t = Math.max(1, Math.round(Number(op.thickness ?? 1)));
+          const irx = rx - t > 0 ? rx - t : 0.5;
+          const iry = ry - t > 0 ? ry - t : 0.5;
+          for (let py = Math.floor(cy - ry); py <= Math.ceil(cy + ry); py++) {
+            for (let px = Math.floor(cx - rx); px <= Math.ceil(cx + rx); px++) {
+              const nx = (px + 0.5 - cx) / rx;
+              const ny = (py + 0.5 - cy) / ry;
+              const d = nx * nx + ny * ny;
+              if (outline) {
+                const nx2 = (px + 0.5 - cx) / irx;
+                const ny2 = (py + 0.5 - cy) / iry;
+                if (d <= 1 && nx2 * nx2 + ny2 * ny2 > 1) {
+                  plotPixel(px, py, col, opacity);
+                }
+              } else if (d <= 1) {
+                plotPixel(px, py, col, opacity);
+              }
+            }
+          }
+        } else if (kind === 'fill') {
+          const [sx, sy] = mapPoint(op.at);
+          if (sx >= clipX0 && sy >= clipY0 && sx < clipX1 && sy < clipY1) {
+            const startOff = (sy * tex.width + sx) * 4;
+            const targetR = tex.rgba[startOff];
+            const targetG = tex.rgba[startOff + 1];
+            const targetB = tex.rgba[startOff + 2];
+            const targetA = tex.rgba[startOff + 3];
+            const fillRgba: [number, number, number, number] = [
+              col[0],
+              col[1],
+              col[2],
+              Math.max(0, Math.min(255, Math.round(col[3] * opacity))),
+            ];
+            const tol = Math.max(0, Number(op.tolerance ?? 0)) * 2.55 * 4;
+            if (
+              !(targetR === fillRgba[0] && targetG === fillRgba[1] && targetB === fillRgba[2] && targetA === fillRgba[3])
+            ) {
+              const visited = new Uint8Array(tex.width * tex.height);
+              const stack: number[] = [sy * tex.width + sx];
+              visited[sy * tex.width + sx] = 1;
+              while (stack.length) {
+                const cur = stack.pop()!;
+                const cx = cur % tex.width;
+                const cy = Math.floor(cur / tex.width);
+                const off = cur * 4;
+                const dist =
+                  Math.abs(tex.rgba[off] - targetR) +
+                  Math.abs(tex.rgba[off + 1] - targetG) +
+                  Math.abs(tex.rgba[off + 2] - targetB) +
+                  Math.abs(tex.rgba[off + 3] - targetA);
+                if (dist > tol) continue;
+                tex.rgba[off] = fillRgba[0];
+                tex.rgba[off + 1] = fillRgba[1];
+                tex.rgba[off + 2] = fillRgba[2];
+                tex.rgba[off + 3] = fillRgba[3];
+                const neighbors = [
+                  [cx + 1, cy],
+                  [cx - 1, cy],
+                  [cx, cy + 1],
+                  [cx, cy - 1],
+                ];
+                for (const [nx, ny] of neighbors) {
+                  if (nx < clipX0 || ny < clipY0 || nx >= clipX1 || ny >= clipY1) continue;
+                  const nIdx = ny * tex.width + nx;
+                  if (!visited[nIdx]) {
+                    visited[nIdx] = 1;
+                    stack.push(nIdx);
+                  }
+                }
+              }
+            }
+          }
+        } else if (kind === 'gradient') {
+          if (op.space === 'world' && geo) {
+            const [fy0, fy1] = geo.worldY;
+            const [my0, my1] = Array.isArray(op.range) && op.range.length === 2
+              ? [Number(op.range[0]), Number(op.range[1])]
+              : modelY;
+            const [rx, ry, rw, rh] = geo.rect;
+            if (Math.abs(fy1 - fy0) < 1e-6) {
+              const t = my1 === my0 ? 0 : 1 - (fy1 - my0) / (my1 - my0);
+              const flatCol = sampleGradientStops(stops, t);
+              plotRect(rx, ry, rw, rh, flatCol, opacity);
+            } else {
+              for (let py = Math.max(clipY0, ry); py < Math.min(clipY1, ry + rh); py++) {
+                const v = (py + 0.5 - ry) / rh;
+                const worldHeight = geo.vFlipped ? fy0 + v * (fy1 - fy0) : fy1 - v * (fy1 - fy0);
+                const t = my1 === my0 ? 0 : 1 - (worldHeight - my0) / (my1 - my0);
+                const rowCol = sampleGradientStops(stops, t);
+                for (let px = Math.max(clipX0, rx); px < Math.min(clipX1, rx + rw); px++) {
+                  plotPixel(px, py, rowCol, opacity);
+                }
+              }
+            }
+          } else {
+            const [gx0, gy0] = op.from ? map(op.from) : (geo ? map([0, 0]) : [0, 0]);
+            const [gx1, gy1] = op.to ? map(op.to) : (geo ? map([0, 1]) : [0, tex.height]);
+            const dx = gx1 - gx0;
+            const dy = gy1 - gy0;
+            const len2 = dx * dx + dy * dy;
+            for (let py = clipY0; py < clipY1; py++) {
+              for (let px = clipX0; px < clipX1; px++) {
+                const t = len2 > 1e-9 ? ((px + 0.5 - gx0) * dx + (py + 0.5 - gy0) * dy) / len2 : 0;
+                const pixCol = sampleGradientStops(stops, t);
+                plotPixel(px, py, pixCol, opacity);
+              }
+            }
+          }
+        } else if (kind === 'clear') {
+          const [x0, y0] = map(op.from);
+          const [x1, y1] = map(op.to);
+          const rx = Math.min(x0, x1);
+          const ry = Math.min(y0, y1);
+          const rw = Math.abs(x1 - x0) + (geo ? 0 : 1);
+          const rh = Math.abs(y1 - y0) + (geo ? 0 : 1);
+          eraseRect(rx, ry, rw, rh);
+        } else if (kind === 'noise' || kind === 'strands' || kind === 'jagged_edge') {
+          const fromPt = op.from ?? [0, 0];
+          const toPt = op.to ?? (geo ? [1, 1] : [tex.width - 1, tex.height - 1]);
+          const [ax0, ay0] = map(fromPt);
+          const [ax1, ay1] = map(toPt);
+          const rx = Math.min(ax0, ax1);
+          const ry = Math.min(ay0, ay1);
+          const rw = Math.abs(ax1 - ax0) + (geo ? 0 : 1);
+          const rh = Math.abs(ay1 - ay0) + (geo ? 0 : 1);
+          const seed = Number(op.seed ?? 1);
+
+          if (kind === 'noise') {
+            const density = Math.max(0, Math.min(1, Number(op.density ?? 0.15)));
+            for (let yy = 0; yy < rh; yy++) {
+              for (let xx = 0; xx < rw; xx++) {
+                if (hash01(rx + xx, ry + yy, seed) >= density) continue;
+                const pick = op.color2 !== undefined && hash01(rx + xx, ry + yy, seed + 7) < 0.5 ? col2 : col;
+                plotPixel(rx + xx, ry + yy, pick, opacity);
+              }
+            }
+          } else if (kind === 'strands') {
+            const dir = String(op.direction || 'down');
+            const vertical = dir === 'down' || dir === 'up';
+            const along = vertical ? rw : rh;
+            const across = vertical ? rh : rw;
+            if (rw >= 1 && rh >= 1 && along >= 1 && across >= 1) {
+              const density = Math.max(0, Math.min(2, Number(op.density ?? 0.15)));
+              const range = Array.isArray(op.length) ? op.length : [0.1, 0.3];
+              const lmin = Math.max(0.01, Math.min(1, Number(range[0] ?? 0.1)));
+              const lmax = Math.max(lmin, Math.min(1, Number(range[1] ?? 0.3)));
+              const lightRatio = Math.max(0, Math.min(1, Number(op.light_ratio ?? 0.35)));
+              const lightAlpha = Number(op.opacity2 ?? 0.6);
+              const count = Math.max(1, Math.round(rw * rh * density));
+              for (let i = 0; i < count; i++) {
+                const a = Math.min(along - 1, Math.floor(hash01(i, 1, seed) * along));
+                const len = Math.max(1, Math.min(across, Math.round(across * (lmin + hash01(i, 2, seed) * (lmax - lmin)))));
+                const off = Math.floor(hash01(i, 3, seed) * Math.max(1, across - len + 1));
+                const isLight = hash01(i, 4, seed) < lightRatio;
+                const strandCol = isLight ? col2 : col;
+                const strandAlpha = opacity * (isLight ? lightAlpha : 1);
+                if (dir === 'down') plotRect(rx + a, ry + off, 1, len, strandCol, strandAlpha);
+                else if (dir === 'up') plotRect(rx + a, ry + across - off - len, 1, len, strandCol, strandAlpha);
+                else if (dir === 'right') plotRect(rx + off, ry + a, len, 1, strandCol, strandAlpha);
+                else plotRect(rx + across - off - len, ry + a, len, 1, strandCol, strandAlpha);
+              }
+              const root = Math.max(0, Math.min(1, Number(op.root ?? 0)));
+              if (root > 0) {
+                const t = Math.max(1, Math.round(across * root));
+                if (dir === 'down') plotRect(rx, ry + rh - t, rw, t, rootCol, opacity);
+                else if (dir === 'up') plotRect(rx, ry, rw, t, rootCol, opacity);
+                else if (dir === 'right') plotRect(rx + rw - t, ry, t, rh, rootCol, opacity);
+                else plotRect(rx, ry, t, rh, rootCol, opacity);
+              }
+            }
+          } else {
+            // jagged_edge: triangular fur teeth along top | bottom | left | right
+            const edge = String(op.edge || 'top');
+            const vertical = edge === 'left' || edge === 'right';
+            const span = vertical ? rh : rw;
+            const maxDepth = Math.max(1, Math.round(Number(op.depth ?? Math.max(2, (vertical ? rw : rh) * 0.4))));
+            const minDepth = Math.max(0, Math.round(Number(op.min_depth ?? 0)));
+            const toothW = Math.max(1, Math.round(Number(op.tooth_width ?? 2)));
+            const erase = (op.mode ?? 'erase') === 'erase';
+            for (let i = 0; i < span; i++) {
+              const k = Math.floor(i / toothW);
+              const peak = minDepth + hash01(k, 3, seed) * (maxDepth - minDepth);
+              const pFrac = toothW === 1 ? 0.5 : (i % toothW) / (toothW - 1 || 1);
+              const tri = 1 - Math.abs(2 * pFrac - 1);
+              const d = Math.round(minDepth + (peak - minDepth) * (1 - tri) + (1 - tri));
+              if (d <= 0) continue;
+              let tx: number;
+              let ty: number;
+              let tw: number;
+              let th: number;
+              if (edge === 'top') {
+                tx = rx + i;
+                ty = ry;
+                tw = 1;
+                th = Math.min(d, rh);
+              } else if (edge === 'bottom') {
+                tx = rx + i;
+                ty = ry + rh - Math.min(d, rh);
+                tw = 1;
+                th = Math.min(d, rh);
+              } else if (edge === 'left') {
+                tx = rx;
+                ty = ry + i;
+                tw = Math.min(d, rw);
+                th = 1;
+              } else {
+                tx = rx + rw - Math.min(d, rw);
+                ty = ry + i;
+                tw = Math.min(d, rw);
+                th = 1;
+              }
+              if (erase) eraseRect(tx, ty, tw, th);
+              else plotRect(tx, ty, tw, th, col, opacity);
+            }
+          }
+        }
+      }
+
+      saveStateIfNeeded();
+      return {
+        painted: true,
+        ops_applied: prepared.length,
+        ops_requested: rawOps.length,
+        painted_operations: rawOps.length,
+        executed_targets: prepared.length,
+        texture: tex.name,
+      };
     }
 
     // ────────── Animations & Keyframes ──────────
@@ -1836,14 +2632,22 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
         }
       }
 
+      const javaViolations: string[] = [];
+      if (p.format === 'java_block') {
+        for (const c of cubes) {
+          javaViolations.push(...validateJavaBlockElement(c, p.java_block_version));
+        }
+      }
+
       const grounded = cubes.length === 0 ? true : Math.abs(minY) <= 0.5;
       return {
-        valid: zeroVolume.length === 0,
+        valid: zeroVolume.length === 0 && javaViolations.length === 0,
         bounds: cubes.length ? { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] } : null,
         grounded_at_y0: grounded,
         zero_volume_cubes: zeroVolume,
         ungrouped_cubes: ungrouped,
         obb_intersections: overlaps,
+        java_block_violations: javaViolations.length ? javaViolations : undefined,
       };
     }
 
@@ -1922,25 +2726,22 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
           `(pure-Node headless supports: bbmodel, bedrock_geo, java_block).`,
         );
       }
+      // Validate and serialize BEFORE creating directories or writing any artifact on disk (Recheck-5 F2)
+      const doc = fmt === 'bbmodel'
+        ? serializeBbmodel(p)
+        : fmt === 'java_block'
+          ? serializeJavaBlock(p)
+          : serializeBedrockGeo(p);
+      const serialized = JSON.stringify(doc, null, 2) + '\n';
+
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      if (fmt === 'bbmodel') {
-        fs.writeFileSync(target, JSON.stringify(serializeBbmodel(p), null, 2) + '\n');
-      } else if (fmt === 'java_block') {
-        fs.writeFileSync(target, JSON.stringify(serializeJavaBlock(p), null, 2) + '\n');
-        if (p.textures[0] && params.export_texture !== false) {
-          const pngPath = target.replace(/\.json$/i, '.png');
-          if (pngPath !== target) {
-            fs.writeFileSync(pngPath, encodeRgbaPng(p.textures[0].width, p.textures[0].height, p.textures[0].rgba));
-          }
-        }
-      } else {
-        fs.writeFileSync(target, JSON.stringify(serializeBedrockGeo(p), null, 2) + '\n');
-        // Also write first texture PNG alongside if requested or present
-        if (p.textures[0] && params.export_texture !== false) {
-          const pngPath = target.replace(/(\.geo)?\.json$/i, '.png');
-          if (pngPath !== target) {
-            fs.writeFileSync(pngPath, encodeRgbaPng(p.textures[0].width, p.textures[0].height, p.textures[0].rgba));
-          }
+      fs.writeFileSync(target, serialized);
+      if (fmt !== 'bbmodel' && p.textures[0] && params.export_texture !== false) {
+        const pngPath = fmt === 'java_block'
+          ? target.replace(/\.json$/i, '.png')
+          : target.replace(/(\.geo)?\.json$/i, '.png');
+        if (pngPath !== target) {
+          fs.writeFileSync(pngPath, encodeRgbaPng(p.textures[0].width, p.textures[0].height, p.textures[0].rgba));
         }
       }
       return { exported: true, format: fmt, path: target };
