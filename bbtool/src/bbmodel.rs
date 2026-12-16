@@ -18,7 +18,6 @@ pub struct BbBone {
 
 #[derive(Clone, Debug)]
 pub struct BbElement {
-    pub uuid: String,
     pub kind: String, // "cube" | "mesh" | "locator"
     pub name: String,
     pub parent_bone: Option<String>,
@@ -36,8 +35,6 @@ pub struct BbElement {
 
 #[derive(Clone, Debug)]
 pub struct BbTexture {
-    pub uuid: String,
-    pub name: String,
     pub png_bytes: Vec<u8>,
 }
 
@@ -61,7 +58,6 @@ pub struct BbModel {
     pub name: String,
     pub model_format: String,
     pub model_identifier: String,
-    pub box_uv_default: bool,
     pub tex_width: u32,
     pub tex_height: u32,
     pub bones: Vec<BbBone>,
@@ -208,7 +204,6 @@ impl BbModel {
 
                 let parent_bone = elem_parent_by_uuid.get(&uuid).cloned();
                 elements.push(BbElement {
-                    uuid,
                     kind,
                     name: el_name,
                     parent_bone,
@@ -235,17 +230,7 @@ impl BbModel {
 
         let mut textures = Vec::new();
         if let Some(tex_arr) = root.get("textures").and_then(Json::as_array) {
-            for (idx, t) in tex_arr.iter().enumerate() {
-                let uuid = t
-                    .get("uuid")
-                    .and_then(Json::as_str)
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("tex_{idx}"));
-                let tname = t
-                    .get("name")
-                    .and_then(Json::as_str)
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("{name}_{idx}.png"));
+            for t in tex_arr {
                 let mut png_bytes = Vec::new();
                 if let Some(src) = t.get("source").and_then(Json::as_str) {
                     if let Some((_, b64)) = src.split_once("base64,") {
@@ -254,11 +239,7 @@ impl BbModel {
                         }
                     }
                 }
-                textures.push(BbTexture {
-                    uuid,
-                    name: tname,
-                    png_bytes,
-                });
+                textures.push(BbTexture { png_bytes });
             }
         }
 
@@ -333,7 +314,6 @@ impl BbModel {
             name,
             model_format,
             model_identifier,
-            box_uv_default,
             tex_width,
             tex_height,
             bones,

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::bbmodel::{BbModel, sanitize_id};
+use crate::bbmodel::{sanitize_id, BbModel};
 use crate::geo;
 use crate::json::{self, Json};
 use crate::zip_archive;
@@ -22,11 +22,7 @@ pub struct PackResult {
     pub size_bytes: usize,
 }
 
-pub fn pack_mcaddon(
-    input: &Path,
-    output: &Path,
-    opts: &PackOptions,
-) -> Result<PackResult, String> {
+pub fn pack_mcaddon(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackResult, String> {
     let (mob_id, display_name, mut geo_doc, anim_doc, png_bytes) = load_pack_inputs(input, opts)?;
     let ns = sanitize_id(&opts.namespace);
     let entity_identifier = format!("{ns}:{mob_id}");
@@ -162,8 +158,7 @@ pub fn pack_mcaddon(
 
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
     }
     fs::write(output, &zip_bytes).map_err(|e| format!("write {}: {e}", output.display()))?;
@@ -221,10 +216,7 @@ fn load_pack_inputs(input: &Path, opts: &PackOptions) -> Result<LoadedPackInputs
         if !path.is_file() {
             continue;
         }
-        let fname = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
+        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if let Some(pref) = &preferred_id {
             if !fname.starts_with(pref) {
                 continue;
@@ -334,7 +326,13 @@ fn build_manifest(
     module_uuid: &str,
     dep_uuid: Option<&str>,
 ) -> Json {
-    let ver = || Json::Array(vec![Json::Number(1.0), Json::Number(0.0), Json::Number(0.0)]);
+    let ver = || {
+        Json::Array(vec![
+            Json::Number(1.0),
+            Json::Number(0.0),
+            Json::Number(0.0),
+        ])
+    };
 
     let mut header = Json::object();
     header.insert("name", Json::String(name.to_string()));
@@ -381,10 +379,7 @@ fn build_client_entity(
     materials.insert("default", Json::String("entity_alphatest".into()));
 
     let mut textures = Json::object();
-    textures.insert(
-        "default",
-        Json::String(format!("textures/entity/{mob_id}")),
-    );
+    textures.insert("default", Json::String(format!("textures/entity/{mob_id}")));
 
     let mut geometry = Json::object();
     geometry.insert("default", Json::String(geo_identifier.to_string()));

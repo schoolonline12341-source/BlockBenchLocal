@@ -16,10 +16,6 @@ impl Json {
         Self::Object(BTreeMap::new())
     }
 
-    pub fn array() -> Self {
-        Self::Array(Vec::new())
-    }
-
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Self::Object(m) => m.get(key),
@@ -70,18 +66,6 @@ impl Json {
         if let Self::Object(m) = self {
             m.insert(key.into(), value);
         }
-    }
-
-    pub fn push(&mut self, value: Json) {
-        if let Self::Array(v) = self {
-            v.push(value);
-        }
-    }
-
-    pub fn stringify(&self) -> String {
-        let mut out = String::new();
-        self.write_compact(&mut out);
-        out
     }
 
     pub fn stringify_pretty(&self) -> String {

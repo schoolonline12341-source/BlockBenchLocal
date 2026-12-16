@@ -50,6 +50,8 @@ jobs:
           components: rustfmt, clippy
 
       - name: Format, Clippy (-D warnings), Unit Tests, Release Build & CLI E2E
+        env:
+          CARGO_TERM_COLOR: never
         run: |
           set +e
           FAIL=0
@@ -70,9 +72,7 @@ jobs:
             fi
           }
 
-          for f in src/*.rs; do
-            run_check "rustfmt-$(basename "$f")" rustfmt --check --edition 2021 "$f"
-          done
+          run_check "rustfmt" cargo fmt --all -- --check
           run_check "clippy" cargo clippy --all-targets --offline -- -D warnings
           run_check "cargo-test" cargo test --offline
           run_check "cargo-build" cargo build --release --offline
@@ -85,17 +85,14 @@ jobs:
                 "$BIN" validate "$m" --json >/dev/null
               done
               mkdir -p /tmp/bbtool-ci
-              "$BIN" geo ../output/mobs/frost_golem.bbmodel \
-                --out /tmp/bbtool-ci/frost_golem.geo.json \
-                --anim /tmp/bbtool-ci/frost_golem.animation.json \
-                --textures /tmp/bbtool-ci/textures
+              "$BIN" geo ../output/mobs/frost_golem.bbmodel -o /tmp/bbtool-ci
               python3 ../mobkit/validate_bedrock.py \
                 /tmp/bbtool-ci/frost_golem.geo.json \
                 /tmp/bbtool-ci/frost_golem.animation.json
               "$BIN" pack ../output/mobs/frost_golem.bbmodel \
-                --id custom:ci_golem \
+                --id ci_golem \
                 --name "CI Frost Golem" \
-                --out /tmp/bbtool-ci/ci_golem.mcaddon
+                -o /tmp/bbtool-ci/ci_golem.mcaddon
               "$BIN" check /tmp/bbtool-ci/ci_golem.mcaddon
               python3 ../mobkit/check_addon.py /tmp/bbtool-ci/ci_golem.mcaddon
               for a in ../output/addons/*.mcaddon; do

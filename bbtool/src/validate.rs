@@ -140,6 +140,36 @@ impl ValidationReport {
             ),
         );
         obj.insert(
+            "duplicate_uuids",
+            Json::Array(
+                self.duplicate_uuids
+                    .iter()
+                    .cloned()
+                    .map(Json::String)
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "orphan_outliner_refs",
+            Json::Array(
+                self.orphan_outliner_refs
+                    .iter()
+                    .cloned()
+                    .map(Json::String)
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "missing_animation_bones",
+            Json::Array(
+                self.missing_animation_bones
+                    .iter()
+                    .cloned()
+                    .map(Json::String)
+                    .collect(),
+            ),
+        );
+        obj.insert(
             "errors",
             Json::Array(self.errors.iter().cloned().map(Json::String).collect()),
         );

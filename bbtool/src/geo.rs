@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use crate::bbmodel::{BbBone, BbElement, BbModel, sanitize_id};
+use crate::bbmodel::{sanitize_id, BbBone, BbElement, BbModel};
 use crate::json::Json;
 
 pub struct CompiledBedrock {
@@ -42,8 +42,11 @@ pub fn write_compiled_to_dir(
     let mut written = Vec::new();
 
     let geo_path = out_dir.join(format!("{}.geo.json", compiled.stem));
-    fs::write(&geo_path, format!("{}\n", compiled.geo_json.stringify_pretty()))
-        .map_err(|e| format!("write {}: {e}", geo_path.display()))?;
+    fs::write(
+        &geo_path,
+        format!("{}\n", compiled.geo_json.stringify_pretty()),
+    )
+    .map_err(|e| format!("write {}: {e}", geo_path.display()))?;
     written.push(geo_path.display().to_string());
 
     if let Some(anim) = &compiled.animation_json {
@@ -143,10 +146,7 @@ pub fn build_geo_json(model: &BbModel) -> Json {
     }
 
     let mut desc = Json::object();
-    desc.insert(
-        "identifier",
-        Json::String(model.model_identifier.clone()),
-    );
+    desc.insert("identifier", Json::String(model.model_identifier.clone()));
     desc.insert("texture_width", Json::Number(f64::from(model.tex_width)));
     desc.insert("texture_height", Json::Number(f64::from(model.tex_height)));
     desc.insert("visible_bounds_width", Json::Number(vis_width));

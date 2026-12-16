@@ -132,7 +132,11 @@ pub fn read_zip(archive: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
         let decoded = match method {
             0 => comp_data.to_vec(),
             8 => inflate_raw(comp_data, uncomp_size)?,
-            other => return Err(format!("unsupported ZIP compression method {other} in {name}")),
+            other => {
+                return Err(format!(
+                    "unsupported ZIP compression method {other} in {name}"
+                ))
+            }
         };
 
         if decoded.len() != uncomp_size {

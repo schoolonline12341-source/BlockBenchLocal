@@ -70,7 +70,9 @@ fn run(args: &[String]) -> Result<bool, String> {
         "geo" => cmd_geo(rest, json_mode),
         "pack" => cmd_pack(rest, json_mode),
         "check" => cmd_check(rest, json_mode),
-        other => Err(format!("unknown subcommand {other:?} (run `bbtool --help`)")),
+        other => Err(format!(
+            "unknown subcommand {other:?} (run `bbtool --help`)"
+        )),
     }
 }
 
@@ -133,9 +135,10 @@ fn cmd_validate(args: &[String], json_mode: bool) -> Result<bool, String> {
 fn cmd_geo(args: &[String], json_mode: bool) -> Result<bool, String> {
     let out_dir = flag_value(args, "-o")
         .or_else(|| flag_value(args, "--out-dir"))
+        .or_else(|| flag_value(args, "--out"))
         .map(PathBuf::from)
         .ok_or("geo requires `-o <out_dir>`")?;
-    let positional = positional_args(args, &["-o", "--out-dir"]);
+    let positional = positional_args(args, &["-o", "--out-dir", "--out"]);
     let input = positional
         .first()
         .ok_or("geo requires `<model.bbmodel>` input path")?;
@@ -192,6 +195,7 @@ fn cmd_pack(args: &[String], json_mode: bool) -> Result<bool, String> {
         let mut obj = Json::object();
         obj.insert("ok", Json::Bool(true));
         obj.insert("output", Json::String(out_file.display().to_string()));
+        obj.insert("mob_id", Json::String(res.mob_id));
         obj.insert("entity_identifier", Json::String(res.entity_identifier));
         obj.insert("rp_uuid", Json::String(res.rp_uuid));
         obj.insert("bp_uuid", Json::String(res.bp_uuid));
@@ -372,7 +376,11 @@ mod tests {
         assert_eq!(pack_res.entity_identifier, "custom:test_beetle");
 
         let check_rep = check::check_path(&addon_path).unwrap();
-        assert!(check_rep.ok(), "mcaddon check errors: {:?}", check_rep.errors);
+        assert!(
+            check_rep.ok(),
+            "mcaddon check errors: {:?}",
+            check_rep.errors
+        );
         assert!(check_rep.checks_passed >= 10);
 
         let _ = fs::remove_dir_all(&tmp_dir);

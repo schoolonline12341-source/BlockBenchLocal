@@ -490,7 +490,9 @@ fn parse_bytes_json(bytes: &[u8], label: &str, report: &mut CheckReport) -> Opti
     let text = match std::str::from_utf8(bytes) {
         Ok(s) => s,
         Err(e) => {
-            report.errors.push(format!("{label} is not valid UTF-8: {e}"));
+            report
+                .errors
+                .push(format!("{label} is not valid UTF-8: {e}"));
             return None;
         }
     };
