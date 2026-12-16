@@ -23,10 +23,7 @@ impl CheckReport {
         obj.insert("ok", Json::Bool(self.ok()));
         obj.insert("target", Json::String(self.target.clone()));
         obj.insert("kind", Json::String(self.kind.clone()));
-        obj.insert(
-            "checks_passed",
-            Json::Number(self.checks_passed as f64),
-        );
+        obj.insert("checks_passed", Json::Number(self.checks_passed as f64));
         obj.insert(
             "errors",
             Json::Array(self.errors.iter().cloned().map(Json::String).collect()),
@@ -101,7 +98,9 @@ pub fn check_mcaddon_bytes(raw: &[u8], report: &mut CheckReport) {
             m
         }
         Err(e) => {
-            report.errors.push(format!("invalid .mcaddon ZIP container: {e}"));
+            report
+                .errors
+                .push(format!("invalid .mcaddon ZIP container: {e}"));
             return;
         }
     };
@@ -137,8 +136,7 @@ pub fn check_mcaddon_bytes(raw: &[u8], report: &mut CheckReport) {
         let deps = bp_manifest
             .get("dependencies")
             .and_then(Json::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .unwrap_or(&[]);
         let linked = deps
             .iter()
             .filter_map(|d| d.get("uuid").and_then(Json::as_str))
@@ -305,9 +303,9 @@ pub fn check_mcaddon_bytes(raw: &[u8], report: &mut CheckReport) {
             if render_controllers.contains(rc_id) {
                 report.checks_passed += 1;
             } else {
-                report
-                    .errors
-                    .push(format!("referenced render controller {rc_id:?} missing from RP"));
+                report.errors.push(format!(
+                    "referenced render controller {rc_id:?} missing from RP"
+                ));
             }
         }
     }
@@ -348,11 +346,17 @@ fn extract_rp_and_bp(outer: &BTreeMap<String, Vec<u8>>) -> Result<PackFilePair, 
         return Ok((rp, bp));
     }
 
-    Err("archive must contain both Resource Pack (*_RP.mcpack or *_RP/) and Behavior Pack (*_BP.mcpack or *_BP/)".into())
+    Err(
+        "archive must contain both Resource Pack (*_RP.mcpack or *_RP/) and Behavior Pack (*_BP.mcpack or *_BP/)"
+            .into(),
+    )
 }
 
 pub fn check_geo_doc(doc: &Json, report: &mut CheckReport) {
-    let fv = doc.get("format_version").and_then(Json::as_str).unwrap_or("");
+    let fv = doc
+        .get("format_version")
+        .and_then(Json::as_str)
+        .unwrap_or("");
     if fv == "1.12.0" || fv == "1.16.0" || fv == "1.21.0" {
         report.checks_passed += 1;
     } else {
@@ -383,9 +387,9 @@ pub fn check_geo_doc(doc: &Json, report: &mut CheckReport) {
         if id.starts_with("geometry.") {
             report.checks_passed += 1;
         } else {
-            report
-                .errors
-                .push(format!("geometry identifier {id:?} must start with 'geometry.'"));
+            report.errors.push(format!(
+                "geometry identifier {id:?} must start with 'geometry.'"
+            ));
         }
 
         let tw = desc
@@ -433,7 +437,10 @@ pub fn check_geo_doc(doc: &Json, report: &mut CheckReport) {
 }
 
 pub fn check_animation_doc(doc: &Json, report: &mut CheckReport) {
-    let fv = doc.get("format_version").and_then(Json::as_str).unwrap_or("");
+    let fv = doc
+        .get("format_version")
+        .and_then(Json::as_str)
+        .unwrap_or("");
     if fv == "1.8.0" {
         report.checks_passed += 1;
     } else {

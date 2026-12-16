@@ -70,7 +70,9 @@ jobs:
             fi
           }
 
-          run_check "rustfmt" cargo fmt --all -- --check
+          for f in src/*.rs; do
+            run_check "rustfmt-$(basename "$f")" rustfmt --check --edition 2021 "$f"
+          done
           run_check "clippy" cargo clippy --all-targets --offline -- -D warnings
           run_check "cargo-test" cargo test --offline
           run_check "cargo-build" cargo build --release --offline

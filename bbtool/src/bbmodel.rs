@@ -395,7 +395,10 @@ fn walk_outliner(
             let mirror_uv = node
                 .get("mirror_uv")
                 .and_then(Json::as_bool)
-                .or_else(|| meta.and_then(|m| m.get("mirror_uv")).and_then(Json::as_bool))
+                .or_else(|| {
+                    meta.and_then(|m| m.get("mirror_uv"))
+                        .and_then(Json::as_bool)
+                })
                 .unwrap_or(false);
             let visibility = node
                 .get("visibility")
