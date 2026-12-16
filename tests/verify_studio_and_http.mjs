@@ -79,6 +79,23 @@ delete cleanEnv.MCP_HTTP_PORT;
 delete cleanEnv.MCP_AUTH_TOKEN;
 delete cleanEnv.BB_BRIDGE_PORT;
 
+const outputTmpDir = path.join(root, 'output', 'tmp');
+const outputTmpExistedBefore = fs.existsSync(outputTmpDir);
+const fsFixtureSubdir = `studio_fs_test_${process.pid}_${Date.now()}`;
+const fsFixtureHostDir = path.join(outputTmpDir, fsFixtureSubdir);
+const fsFixtureVirtualPath = `/workspace/output/tmp/${fsFixtureSubdir}/fs_check.txt`;
+
+function cleanupStudioFixture() {
+  fs.rmSync(fsFixtureHostDir, { recursive: true, force: true });
+  if (!outputTmpExistedBefore) {
+    try {
+      fs.rmdirSync(outputTmpDir);
+    } catch {
+      // Non-empty output/tmp: preserve unrelated developer or sibling test files (Recheck-5 F3)
+    }
+  }
+}
+
 const proc = spawn(
   process.execPath,
   [serverBundle, '--port', String(HTTP_PORT), '--bridge-port', String(BRIDGE_PORT), '--token', TOKEN],
@@ -256,19 +273,33 @@ try {
   const validWrite = await fetch(`${base}/__studio/fs/write`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify({ path: '/workspace/output/tmp/fs_check.txt', content: 'verified-studio-fs', encoding: 'utf8' }),
+    body: JSON.stringify({ path: fsFixtureVirtualPath, content: 'verified-studio-fs', encoding: 'utf8' }),
   });
-  const validRead = await fetch(`${base}/__studio/fs/read?path=${encodeURIComponent('/workspace/output/tmp/fs_check.txt')}`, {
+  const validRead = await fetch(`${base}/__studio/fs/read?path=${encodeURIComponent(fsFixtureVirtualPath)}`, {
     headers: { Authorization: `Bearer ${TOKEN}` },
   });
   const readJson = await validRead.json();
   check('Studio virtual FS write + read round-trip succeeds', validWrite.status === 200 && readJson.content === 'verified-studio-fs');
+
+  // Recheck-5 F3 behavioral check: sibling sentinel in output/tmp must survive cleanupStudioFixture()
+  const sentinelPath = path.join(outputTmpDir, `sentinel_keep_${process.pid}_${Date.now()}.txt`);
+  fs.mkdirSync(outputTmpDir, { recursive: true });
+  fs.writeFileSync(sentinelPath, 'keep-me');
+  try {
+    cleanupStudioFixture();
+    check(
+      'Scoped Studio FS cleanup removes only its own fixture and preserves sibling files in output/tmp (Recheck-5 F3)',
+      !fs.existsSync(fsFixtureHostDir) && fs.existsSync(sentinelPath) && fs.readFileSync(sentinelPath, 'utf8') === 'keep-me',
+    );
+  } finally {
+    fs.rmSync(sentinelPath, { force: true });
+  }
 } catch (err) {
   console.error('STUDIO HTTP TEST ERROR:', err);
   failures++;
 } finally {
   proc.kill();
-  fs.rmSync(path.join(root, 'output', 'tmp'), { recursive: true, force: true });
+  cleanupStudioFixture();
 }
 
 console.log(failures ? `\n${failures} Studio/HTTP check(s) FAILED` : '\nALL STUDIO & STREAMABLE HTTP CHECKS PASSED');

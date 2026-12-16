@@ -130,5 +130,13 @@ check(
   !bbtoolMainRs.includes('"bbtool_unit_test"') && bbtoolMainRs.includes('std::process::id()'),
 );
 
+// 10. Recheck-5 F3 guard: verify_studio_and_http.mjs must not recursively delete shared output/tmp
+const verifyStudioHttp = fs.readFileSync(path.join(root, 'tests', 'verify_studio_and_http.mjs'), 'utf8');
+check(
+  'tests/verify_studio_and_http.mjs scopes cleanup to per-run fixture without rmSync on shared output/tmp (Recheck-5 F3)',
+  !verifyStudioHttp.includes("rmSync(path.join(root, 'output', 'tmp')") &&
+    !verifyStudioHttp.includes('rmSync(outputTmpDir'),
+);
+
 console.log(failures ? `\n${failures} repo integrity check(s) FAILED` : '\nALL REPO INTEGRITY & AUDIT GUARD CHECKS PASSED');
 process.exit(failures ? 1 : 0);

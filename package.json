@@ -1,6 +1,6 @@
 {
   "name": "blockbench-local",
-  "version": "1.11.1-local.5",
+  "version": "1.11.1-local.6",
   "description": "Independent, version-locked Blockbench 5.2.2 + 75-tool MCP suite + Pure-Headless AI Engine + Rust bbtool Model Doctor + MobKit + Offline 3D Viewer",
   "license": "GPL-3.0-or-later",
   "type": "module",
