@@ -48,7 +48,7 @@ bbtool {VERSION} — Headless Blockbench & Minecraft Bedrock Model Doctor
 
 USAGE:
   bbtool validate <model.bbmodel> [--json]
-  bbtool geo      <model.bbmodel> -o <out_dir/> [--json]
+  bbtool geo      <model.bbmodel> -o <out_dir/> [--id <geometry.id>] [--json]
   bbtool pack     <dir_or_bbmodel> -o <mob.mcaddon> [--id <id>] [--name <Name>] [--namespace <ns>] [--seed <seed>] [--json]
   bbtool check    <mob.mcaddon | model.geo.json | model.animation.json> [--json]
 
@@ -138,13 +138,20 @@ fn cmd_geo(args: &[String], json_mode: bool) -> Result<bool, String> {
         .or_else(|| flag_value(args, "--out"))
         .map(PathBuf::from)
         .ok_or("geo requires `-o <out_dir>`")?;
-    let positional = positional_args(args, &["-o", "--out-dir", "--out"]);
+    let id_override = flag_value(args, "--id").or_else(|| flag_value(args, "--identifier"));
+    let positional = positional_args(
+        args,
+        &["-o", "--out-dir", "--out", "--id", "--identifier"],
+    );
     let input = positional
         .first()
         .ok_or("geo requires `<model.bbmodel>` input path")?;
 
     let text = fs::read_to_string(input).map_err(|e| format!("read {}: {e}", input.display()))?;
-    let model = BbModel::parse_str(&text)?;
+    let mut model = BbModel::parse_str(&text)?;
+    if let Some(custom_id) = id_override {
+        model.model_identifier = bbmodel::normalize_geo_identifier(&custom_id, &model.name);
+    }
     let compiled = geo::compile_bedrock(&model);
     let written = geo::write_compiled_to_dir(&compiled, &out_dir)?;
 
@@ -152,6 +159,7 @@ fn cmd_geo(args: &[String], json_mode: bool) -> Result<bool, String> {
         let mut obj = Json::object();
         obj.insert("ok", Json::Bool(true));
         obj.insert("stem", Json::String(compiled.stem));
+        obj.insert("identifier", Json::String(model.model_identifier));
         obj.insert(
             "files",
             Json::Array(written.into_iter().map(Json::String).collect()),
@@ -384,5 +392,84 @@ mod tests {
         assert!(check_rep.checks_passed >= 10);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn bare_model_and_animation_names_compile_to_valid_bedrock() {
+        // Regression test for Recheck Findings #1 & #2:
+        // Blockbench 5.x stores bare `model_identifier` ("forest_fox") and users author
+        // bare animation names ("idle") without `geometry.` / `animation.` prefixes.
+        let bare_bbmodel = r#"{
+          "meta": { "format_version": "5.0", "model_format": "bedrock", "box_uv": true },
+          "name": "forest_fox",
+          "model_identifier": "forest_fox",
+          "resolution": { "width": 64, "height": 64 },
+          "elements": [
+            {
+              "uuid": "e1",
+              "type": "cube",
+              "name": "torso",
+              "from": [-3, 0, -5],
+              "to": [3, 6, 5],
+              "origin": [0, 3, 0],
+              "rotation": [0, 0, 0],
+              "uv_offset": [0, 0]
+            }
+          ],
+          "groups": [
+            { "uuid": "g1", "name": "body", "origin": [0, 3, 0], "rotation": [0, 0, 0] }
+          ],
+          "outliner": [
+            { "uuid": "g1", "children": ["e1"] }
+          ],
+          "textures": [],
+          "animations": [
+            {
+              "uuid": "a1",
+              "name": "idle",
+              "loop": "loop",
+              "length": 1.5,
+              "animators": {
+                "g1": {
+                  "name": "body",
+                  "keyframes": [
+                    { "channel": "rotation", "time": 0.0, "data_points": [{ "x": 0, "y": -4, "z": 0 }] },
+                    { "channel": "rotation", "time": 1.5, "data_points": [{ "x": 0, "y": 4, "z": 0 }] }
+                  ]
+                }
+              }
+            }
+          ]
+        }"#;
+
+        let model = BbModel::parse_str(bare_bbmodel).unwrap();
+        assert_eq!(model.model_identifier, "geometry.forest_fox");
+
+        let compiled = geo::compile_bedrock(&model);
+        let mut geo_rep = check::CheckReport {
+            target: "forest_fox.geo.json".into(),
+            kind: "bedrock_geo".into(),
+            checks_passed: 0,
+            errors: Vec::new(),
+        };
+        check::check_geo_doc(&compiled.geo_json, &mut geo_rep);
+        assert!(geo_rep.ok(), "bare geo errors: {:?}", geo_rep.errors);
+
+        let anim_doc = compiled.animation_json.as_ref().expect("animation json");
+        let mut anim_rep = check::CheckReport {
+            target: "forest_fox.animation.json".into(),
+            kind: "bedrock_animation".into(),
+            checks_passed: 0,
+            errors: Vec::new(),
+        };
+        check::check_animation_doc(anim_doc, &mut anim_rep);
+        assert!(anim_rep.ok(), "bare anim errors: {:?}", anim_rep.errors);
+        assert!(
+            anim_doc
+                .get("animations")
+                .and_then(|a| a.get("animation.forest_fox.idle"))
+                .is_some(),
+            "expected normalized key animation.forest_fox.idle"
+        );
     }
 }

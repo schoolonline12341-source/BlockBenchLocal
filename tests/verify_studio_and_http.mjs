@@ -120,7 +120,7 @@ try {
     check(`${method} ${endpoint} without Bearer token -> 401 (Audit B2)`, unauth.status === 401, `status=${unauth.status}`);
   }
 
-  // Cross-origin POST CSRF rejection on /__studio/fs/write
+  // Cross-origin POST CSRF rejection on /__studio/fs/write AND /mcp
   const csrfPost = await fetch(`${base}/__studio/fs/write`, {
     method: 'POST',
     headers: {
@@ -131,6 +131,17 @@ try {
     body: JSON.stringify({ path: 'csrf.txt', content: 'bad' }),
   });
   check('Cross-origin POST /__studio/fs/write -> 403', csrfPost.status === 403, `status=${csrfPost.status}`);
+
+  const csrfMcp = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${TOKEN}`,
+      Origin: 'https://evil.example',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list', params: {} }),
+  });
+  check('Cross-origin POST /mcp -> 403 (Recheck #4)', csrfMcp.status === 403, `status=${csrfMcp.status}`);
 
   // 4. Stateless single-shot POST /mcp with Bearer token
   const stateless = await fetch(`${base}/mcp`, {

@@ -24753,6 +24753,53 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { randomUUID } from "node:crypto";
 var pureHeadlessEnabled = /^(1|true|yes|on)$/i.test(process.env.BB_PURE_HEADLESS ?? "");
+function sanitizeSlug(raw, fallback = "model") {
+  const cleaned = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+  return cleaned || fallback;
+}
+function normalizeGeometryIdentifier(rawId, fallbackName) {
+  const trimmed = String(rawId || "").trim();
+  const body = trimmed.replace(/^geometry\./i, "");
+  const segments = body.split(".").map((s) => sanitizeSlug(s, "")).filter(Boolean);
+  if (segments.length === 0) {
+    return `geometry.${sanitizeSlug(fallbackName, "model")}`;
+  }
+  return `geometry.${segments.join(".")}`;
+}
+function normalizeAnimationIdentifier(rawName, projectName) {
+  const trimmed = String(rawName || "").trim();
+  if (/^animation\./i.test(trimmed)) {
+    const rest = trimmed.replace(/^animation\./i, "");
+    const segments = rest.split(".").map((s) => sanitizeSlug(s, "")).filter(Boolean);
+    if (segments.length > 0) {
+      return `animation.${segments.join(".")}`;
+    }
+  }
+  const proj = sanitizeSlug(projectName, "model");
+  const clipSegments = trimmed.split(".").map((s) => sanitizeSlug(s, "")).filter(Boolean);
+  const clip = clipSegments.length > 0 ? clipSegments.join(".") : "idle";
+  return `animation.${proj}.${clip}`;
+}
+function parseAnimScalar(v) {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const t = v.trim();
+    if (!t) return 0;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : t;
+  }
+  return 0;
+}
+function parseAnimVec3(raw) {
+  if (Array.isArray(raw)) {
+    return [parseAnimScalar(raw[0]), parseAnimScalar(raw[1]), parseAnimScalar(raw[2])];
+  }
+  if (typeof raw === "number" || typeof raw === "string") {
+    const s = parseAnimScalar(raw);
+    return [s, s, s];
+  }
+  return [0, 0, 0];
+}
 var currentProject = null;
 var loadedFromDisk = false;
 var CRC_TABLE = (() => {
@@ -25249,7 +25296,7 @@ function serializeBedrockGeo(proj) {
     "minecraft:geometry": [
       {
         description: {
-          identifier: proj.model_identifier || `geometry.${proj.name}`,
+          identifier: normalizeGeometryIdentifier(proj.model_identifier, proj.name),
           texture_width: proj.texture_width,
           texture_height: proj.texture_height,
           visible_bounds_width: visWidth,
@@ -25261,9 +25308,21 @@ function serializeBedrockGeo(proj) {
     ]
   };
 }
-function serializeBedrockAnimations(proj) {
+function findAnimation(proj, query) {
+  if (!query) return proj.animations[0];
+  const q = String(query).trim();
+  const qNorm = normalizeAnimationIdentifier(q, proj.name);
+  return proj.animations.find(
+    (a) => a.uuid === q || a.name === q || normalizeAnimationIdentifier(a.name, proj.name) === q || normalizeAnimationIdentifier(a.name, proj.name) === qNorm
+  );
+}
+function serializeBedrockAnimations(proj, filterNames) {
   const animations = {};
+  const allowed = Array.isArray(filterNames) && filterNames.length > 0 ? new Set(
+    filterNames.map((f) => findAnimation(proj, f)?.uuid).filter((u) => Boolean(u))
+  ) : null;
   for (const a of proj.animations) {
+    if (allowed && !allowed.has(a.uuid)) continue;
     const bones = {};
     for (const kf of a.keyframes) {
       if (!bones[kf.bone]) bones[kf.bone] = {};
@@ -25271,7 +25330,8 @@ function serializeBedrockAnimations(proj) {
       const tKey = String(Number(kf.time.toFixed(4)));
       bones[kf.bone][kf.channel][tKey] = kf.values;
     }
-    animations[a.name] = {
+    const animKey = normalizeAnimationIdentifier(a.name, proj.name);
+    animations[animKey] = {
       loop: a.loop === "loop" ? true : a.loop === "hold" ? "hold_on_last_frame" : false,
       animation_length: a.length,
       bones
@@ -25375,7 +25435,7 @@ function loadBbmodelIntoProject(raw) {
           bone: String(boneName),
           channel: kf.channel || "rotation",
           time: Number(kf.time || 0),
-          values: [Number(dp.x || 0), Number(dp.y || 0), Number(dp.z || 0)],
+          values: [parseAnimScalar(dp.x), parseAnimScalar(dp.y), parseAnimScalar(dp.z)],
           interpolation: String(kf.interpolation || "linear")
         });
       }
@@ -25389,10 +25449,11 @@ function loadBbmodelIntoProject(raw) {
       keyframes
     };
   });
+  const projName = String(raw?.name || "model");
   return {
-    name: String(raw?.name || "model"),
+    name: projName,
     format: String(raw?.meta?.model_format || "bedrock"),
-    model_identifier: String(raw?.model_identifier || `geometry.${raw?.name || "model"}`),
+    model_identifier: normalizeGeometryIdentifier(raw?.model_identifier, projName),
     texture_width: resW,
     texture_height: resH,
     groups,
@@ -25442,7 +25503,7 @@ async function executeHeadlessCommand(command, params = {}) {
       currentProject = {
         name,
         format,
-        model_identifier: String(params.model_identifier || `geometry.${name}`),
+        model_identifier: normalizeGeometryIdentifier(params.model_identifier, name),
         texture_width: tw,
         texture_height: th,
         groups: [],
@@ -25839,9 +25900,10 @@ async function executeHeadlessCommand(command, params = {}) {
     // ────────── Animations & Keyframes ──────────
     case "create_animation": {
       const p = mustProject();
+      const rawName = String(params.name || `animation.${sanitizeSlug(p.name)}.idle`).trim();
       const anim = {
         uuid: randomUUID(),
-        name: String(params.name || `animation.${p.name}.idle`),
+        name: rawName,
         length: Number(params.length || 1),
         loop: params.loop === "once" || params.loop === "hold" ? params.loop : "loop",
         snapping: Number(params.snapping || 24),
@@ -25849,7 +25911,14 @@ async function executeHeadlessCommand(command, params = {}) {
       };
       p.animations.push(anim);
       saveStateIfNeeded();
-      return { created: true, uuid: anim.uuid, name: anim.name, length: anim.length, loop: anim.loop };
+      return {
+        created: true,
+        uuid: anim.uuid,
+        name: anim.name,
+        bedrock_name: normalizeAnimationIdentifier(anim.name, p.name),
+        length: anim.length,
+        loop: anim.loop
+      };
     }
     case "list_animations": {
       const p = mustProject();
@@ -25857,6 +25926,7 @@ async function executeHeadlessCommand(command, params = {}) {
         animations: p.animations.map((a) => ({
           uuid: a.uuid,
           name: a.name,
+          bedrock_name: normalizeAnimationIdentifier(a.name, p.name),
           length: a.length,
           loop: a.loop,
           keyframe_count: a.keyframes.length
@@ -25865,18 +25935,26 @@ async function executeHeadlessCommand(command, params = {}) {
     }
     case "get_animation": {
       const p = mustProject();
-      const a = p.animations.find((x) => x.name === params.animation || x.name === params.name || x.uuid === params.animation) || p.animations[0];
+      const a = findAnimation(p, params.animation ?? params.name);
       if (!a) throw new Error("Animation not found");
-      return a;
+      return { ...a, bedrock_name: normalizeAnimationIdentifier(a.name, p.name) };
+    }
+    case "delete_animation": {
+      const p = mustProject();
+      const target = findAnimation(p, params.id ?? params.animation ?? params.name);
+      if (!target) throw new Error("Animation not found");
+      p.animations = p.animations.filter((a) => a.uuid !== target.uuid);
+      saveStateIfNeeded();
+      return { deleted: true, uuid: target.uuid, name: target.name };
     }
     case "set_keyframes": {
       const p = mustProject();
       const animName = String(params.animation || p.animations[0]?.name || "");
-      let anim = p.animations.find((a) => a.name === animName || a.uuid === animName);
+      let anim = findAnimation(p, animName);
       if (!anim) {
         anim = {
           uuid: randomUUID(),
-          name: animName || `animation.${p.name}.idle`,
+          name: animName || `animation.${sanitizeSlug(p.name)}.idle`,
           length: 1,
           loop: "loop",
           snapping: 24,
@@ -25894,8 +25972,7 @@ async function executeHeadlessCommand(command, params = {}) {
           }
           for (const k of bEntry.keyframes || []) {
             const time3 = Number(k.time || 0);
-            const rawVals = k.values;
-            const vals = Array.isArray(rawVals) ? [Number(rawVals[0] || 0), Number(rawVals[1] || 0), Number(rawVals[2] || 0)] : typeof rawVals === "number" ? [rawVals, rawVals, rawVals] : [0, 0, 0];
+            const vals = parseAnimVec3(k.values);
             anim.keyframes = anim.keyframes.filter((x) => !(x.bone === bone && x.channel === channel && Math.abs(x.time - time3) < 1e-5));
             anim.keyframes.push({
               uuid: randomUUID(),
@@ -25915,7 +25992,7 @@ async function executeHeadlessCommand(command, params = {}) {
           const time3 = Number(k.time || 0);
           const bone = String(k.bone || k.group || "root");
           const channel = k.channel || "rotation";
-          const vals = Array.isArray(k.values) ? [Number(k.values[0] || 0), Number(k.values[1] || 0), Number(k.values[2] || 0)] : [Number(k.x || 0), Number(k.y || 0), Number(k.z || 0)];
+          const vals = k.values !== void 0 ? parseAnimVec3(k.values) : [parseAnimScalar(k.x), parseAnimScalar(k.y), parseAnimScalar(k.z)];
           anim.keyframes = anim.keyframes.filter((x) => !(x.bone === bone && x.channel === channel && Math.abs(x.time - time3) < 1e-5));
           anim.keyframes.push({
             uuid: randomUUID(),
@@ -25930,7 +26007,12 @@ async function executeHeadlessCommand(command, params = {}) {
         }
       }
       saveStateIfNeeded();
-      return { animation: anim.name, keyframes_set: countSet, total_keyframes: anim.keyframes.length };
+      return {
+        animation: anim.name,
+        bedrock_name: normalizeAnimationIdentifier(anim.name, p.name),
+        keyframes_set: countSet,
+        total_keyframes: anim.keyframes.length
+      };
     }
     // ────────── Validation & Geometry Queries ──────────
     case "validate_model": {
@@ -26048,9 +26130,11 @@ async function executeHeadlessCommand(command, params = {}) {
     case "export_animations": {
       const p = mustProject();
       const target = resolveDiskPath(String(params.path || `output/${p.name}.animation.json`));
+      const doc = serializeBedrockAnimations(p, Array.isArray(params.animations) ? params.animations : void 0);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, JSON.stringify(serializeBedrockAnimations(p), null, 2) + "\n");
-      return { exported: true, path: target, animations: p.animations.length };
+      fs.writeFileSync(target, JSON.stringify(doc, null, 2) + "\n");
+      const keys = Object.keys(doc.animations || {});
+      return { exported: true, path: target, animations: keys.length, animation_keys: keys };
     }
     default: {
       throw new Error(
@@ -36438,6 +36522,10 @@ async function handleMcpHttpRequest(req, res) {
       "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, mcp-session-id, mcp-protocol-version"
     });
     res.end();
+    return;
+  }
+  if ((req.method === "POST" || req.method === "DELETE") && !isAllowedSameOriginPost(req)) {
+    sendJson(res, 403, { error: "Forbidden cross-origin request to /mcp" });
     return;
   }
   if (!checkBearerAuth(req)) {

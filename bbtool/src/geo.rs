@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use crate::bbmodel::{sanitize_id, BbBone, BbElement, BbModel};
+use crate::bbmodel::{
+    normalize_anim_identifier, normalize_geo_identifier, sanitize_id, BbBone, BbElement, BbModel,
+};
 use crate::json::Json;
 
 pub struct CompiledBedrock {
@@ -146,7 +148,8 @@ pub fn build_geo_json(model: &BbModel) -> Json {
     }
 
     let mut desc = Json::object();
-    desc.insert("identifier", Json::String(model.model_identifier.clone()));
+    let geo_id = normalize_geo_identifier(&model.model_identifier, &model.name);
+    desc.insert("identifier", Json::String(geo_id));
     desc.insert("texture_width", Json::Number(f64::from(model.tex_width)));
     desc.insert("texture_height", Json::Number(f64::from(model.tex_height)));
     desc.insert("visible_bounds_width", Json::Number(vis_width));
@@ -288,7 +291,8 @@ pub fn build_animation_json(model: &BbModel) -> Json {
             bones_obj.insert(bone_name.clone(), bone_channels);
         }
         clip.insert("bones", bones_obj);
-        anims_obj.insert(anim.name.clone(), clip);
+        let anim_key = normalize_anim_identifier(&anim.name, &model.name);
+        anims_obj.insert(anim_key, clip);
     }
 
     let mut root = Json::object();

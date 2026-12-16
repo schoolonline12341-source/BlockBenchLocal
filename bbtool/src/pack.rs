@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::bbmodel::{sanitize_id, BbModel};
+use crate::bbmodel::{normalize_anim_identifier, sanitize_id, BbModel};
 use crate::geo;
 use crate::json::{self, Json};
 use crate::zip_archive;
@@ -23,13 +23,17 @@ pub struct PackResult {
 }
 
 pub fn pack_mcaddon(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackResult, String> {
-    let (mob_id, display_name, mut geo_doc, anim_doc, png_bytes) = load_pack_inputs(input, opts)?;
+    let (mob_id, display_name, mut geo_doc, mut anim_doc, png_bytes) =
+        load_pack_inputs(input, opts)?;
     let ns = sanitize_id(&opts.namespace);
     let entity_identifier = format!("{ns}:{mob_id}");
     let geo_identifier = format!("geometry.{mob_id}");
 
     // Ensure geometry identifier matches the entity's expected geometry.<mob_id>
     force_geometry_identifier(&mut geo_doc, &geo_identifier);
+    if let Some(anim) = &mut anim_doc {
+        normalize_animation_doc_keys(anim, &mob_id);
+    }
 
     let seed_base = opts
         .seed
@@ -90,11 +94,12 @@ pub fn pack_mcaddon(input: &Path, output: &Path, opts: &PackOptions) -> Result<P
         &anim_refs,
     );
     let render_controller = build_render_controller(&rc_id);
-    let server_entity = build_server_entity(&entity_identifier);
+    let server_entity = build_server_entity(&entity_identifier, &mob_id);
     let loot_table = build_loot_table();
     let lang_text = format!(
         "entity.{entity_identifier}.name={display_name}\nitem.spawn_egg.entity.{entity_identifier}.name=Spawn {display_name}\n"
     );
+    let languages_json = Json::Array(vec![Json::String("en_US".into())]);
 
     let mut rp_entries: Vec<(String, Vec<u8>)> = Vec::new();
     rp_entries.push((
@@ -115,6 +120,10 @@ pub fn pack_mcaddon(input: &Path, output: &Path, opts: &PackOptions) -> Result<P
         format!("{}\n", render_controller.stringify_pretty()).into_bytes(),
     ));
     rp_entries.push(("texts/en_US.lang".into(), lang_text.into_bytes()));
+    rp_entries.push((
+        "texts/languages.json".into(),
+        format!("{}\n", languages_json.stringify_pretty()).into_bytes(),
+    ));
     if let Some(anim) = &anim_doc {
         rp_entries.push((
             format!("animations/{mob_id}.animation.json"),
@@ -293,6 +302,21 @@ fn force_geometry_identifier(geo_doc: &mut Json, geo_identifier: &str) {
     }
 }
 
+fn normalize_animation_doc_keys(anim_doc: &mut Json, mob_id: &str) {
+    if let Json::Object(root) = anim_doc {
+        if let Some(Json::Object(anims)) = root.get_mut("animations") {
+            let entries: Vec<(String, Json)> = anims
+                .iter()
+                .map(|(k, v)| (normalize_anim_identifier(k, mob_id), v.clone()))
+                .collect();
+            anims.clear();
+            for (k, v) in entries {
+                anims.insert(k, v);
+            }
+        }
+    }
+}
+
 pub fn deterministic_uuid(seed: &str, salt: u64) -> String {
     // Dual-lane SplitMix64 / FNV-1a 128-bit digest formatted as RFC-4122 v4 UUID
     let mut h1 = 0xcbf2_9ce4_8422_2325u64 ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -454,7 +478,7 @@ fn build_render_controller(rc_id: &str) -> Json {
     root
 }
 
-fn build_server_entity(entity_identifier: &str) -> Json {
+fn build_server_entity(entity_identifier: &str, mob_id: &str) -> Json {
     let mut desc = Json::object();
     desc.insert("identifier", Json::String(entity_identifier.to_string()));
     desc.insert("is_spawnable", Json::Bool(true));
@@ -462,6 +486,24 @@ fn build_server_entity(entity_identifier: &str) -> Json {
     desc.insert("is_experimental", Json::Bool(false));
 
     let mut components = Json::object();
+    components.insert("minecraft:type_family", {
+        let mut f = Json::object();
+        f.insert(
+            "family",
+            Json::Array(vec![
+                Json::String("mob".into()),
+                Json::String(mob_id.to_string()),
+            ]),
+        );
+        f
+    });
+    components.insert("minecraft:collision_box", {
+        let mut c = Json::object();
+        c.insert("width", Json::Number(0.8));
+        c.insert("height", Json::Number(1.2));
+        c
+    });
+    components.insert("minecraft:nameable", Json::object());
     components.insert("minecraft:physics", Json::object());
     components.insert("minecraft:pushable", {
         let mut p = Json::object();
