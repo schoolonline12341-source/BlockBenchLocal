@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! BlockBenchLocal 1.11.1-local.4 — Standalone Stdio MCP Server + Pure-Headless Engine
+/*! BlockBenchLocal 1.11.1-local.5 — Standalone Stdio MCP Server + Pure-Headless Engine
  * Base MCP Copyright (C) 2026 Renas Demirbas (GPL-3.0-or-later)
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Bundled third-party packages and their licenses: THIRD_PARTY_LICENSES.txt
@@ -23684,7 +23684,18 @@ function decodeRgbaPng(png) {
 }
 function parseColor(hexOrCss) {
   if (!hexOrCss) return [255, 255, 255, 255];
-  const s = String(hexOrCss).trim().replace(/^#/, "");
+  const raw = String(hexOrCss).trim();
+  const rgbMatch = raw.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (rgbMatch) {
+    const a = rgbMatch[4] !== void 0 ? Math.max(0, Math.min(255, Math.round(Number(rgbMatch[4]) * (Number(rgbMatch[4]) <= 1 ? 255 : 1)))) : 255;
+    return [
+      Math.max(0, Math.min(255, Math.round(Number(rgbMatch[1])))),
+      Math.max(0, Math.min(255, Math.round(Number(rgbMatch[2])))),
+      Math.max(0, Math.min(255, Math.round(Number(rgbMatch[3])))),
+      a
+    ];
+  }
+  const s = raw.replace(/^#/, "");
   if (s.length === 3) {
     return [
       parseInt(s[0] + s[0], 16) || 0,
@@ -24064,6 +24075,62 @@ function serializeBedrockGeo(proj) {
         bones
       }
     ]
+  };
+}
+function serializeJavaBlock(proj) {
+  const tw = Math.max(1, proj.texture_width || 16);
+  const th = Math.max(1, proj.texture_height || 16);
+  const sx = 16 / tw;
+  const sy = 16 / th;
+  const slug = String(proj.name || "custom_block").toLowerCase().replace(/[^a-z0-9_.-]+/g, "_").replace(/^_+|_+$/g, "") || "custom_block";
+  const elements = proj.elements.filter((e) => e.type !== "locator" && e.visibility !== false).map((c) => {
+    const faces = {};
+    for (const dir of ["north", "east", "south", "west", "up", "down"]) {
+      const f = c.faces[dir];
+      if (!f) continue;
+      faces[dir] = {
+        uv: [
+          Number((f.uv[0] * sx).toFixed(4)),
+          Number((f.uv[1] * sy).toFixed(4)),
+          Number((f.uv[2] * sx).toFixed(4)),
+          Number((f.uv[3] * sy).toFixed(4))
+        ],
+        texture: "#0"
+      };
+    }
+    const el = {
+      name: c.name,
+      from: c.from,
+      to: c.to,
+      faces
+    };
+    const [rx, ry, rz] = c.rotation || [0, 0, 0];
+    const nonZeroAxes = [
+      rx !== 0 ? { axis: "x", angle: rx } : null,
+      ry !== 0 ? { axis: "y", angle: ry } : null,
+      rz !== 0 ? { axis: "z", angle: rz } : null
+    ].filter((x) => Boolean(x));
+    if (nonZeroAxes.length === 1) {
+      el.rotation = {
+        angle: nonZeroAxes[0].angle,
+        axis: nonZeroAxes[0].axis,
+        origin: c.origin
+      };
+    } else if (nonZeroAxes.length > 1) {
+      throw new Error(
+        `java_block element "${c.name}" has multi-axis rotation [${rx}, ${ry}, ${rz}]; Minecraft Java block/item JSON supports a single rotation axis per element.`
+      );
+    }
+    return el;
+  });
+  return {
+    credit: "Made with BlockBenchLocal",
+    texture_size: [tw, th],
+    textures: {
+      "0": `block/${slug}`,
+      particle: `block/${slug}`
+    },
+    elements
   };
 }
 function findAnimation(proj, query) {
@@ -24631,29 +24698,209 @@ async function executeHeadlessCommand(command, params = {}) {
         await executeHeadlessCommand("create_texture", { name: `${p.name}_tex` });
       }
       const tex = p.textures.find((t) => t.name === params.texture || t.uuid === params.texture) || p.textures[0];
-      const ops = Array.isArray(params.operations) ? params.operations : [params];
-      for (const op of ops) {
-        const kind = op.type || op.op || "fill_rect";
+      const rawOps = Array.isArray(params.ops) ? params.ops : Array.isArray(params.operations) ? params.operations : [params];
+      const blendPixel = (x, y, rgba, opacityMul = 1) => {
+        const ix = Math.floor(x);
+        const iy = Math.floor(y);
+        if (ix < 0 || iy < 0 || ix >= tex.width || iy >= tex.height) return;
+        const off = (iy * tex.width + ix) * 4;
+        const srcA = Math.max(0, Math.min(1, rgba[3] / 255 * opacityMul));
+        if (srcA >= 0.999) {
+          setPixel(tex, ix, iy, rgba);
+          return;
+        }
+        const dstA = tex.rgba[off + 3] / 255;
+        const outA = srcA + dstA * (1 - srcA);
+        if (outA <= 1e-6) return;
+        tex.rgba[off] = Math.round((rgba[0] * srcA + tex.rgba[off] * dstA * (1 - srcA)) / outA);
+        tex.rgba[off + 1] = Math.round((rgba[1] * srcA + tex.rgba[off + 1] * dstA * (1 - srcA)) / outA);
+        tex.rgba[off + 2] = Math.round((rgba[2] * srcA + tex.rgba[off + 2] * dstA * (1 - srcA)) / outA);
+        tex.rgba[off + 3] = Math.round(outA * 255);
+      };
+      const collectTargetCubes = (elKey) => {
+        if (elKey === "*") return p.elements.filter((e) => e.type !== "locator");
+        const groupKeys = /* @__PURE__ */ new Set();
+        const queue = p.groups.filter((g) => g.name === elKey || g.uuid === elKey).map((g) => [g.name, g.uuid]);
+        for (const [gn, gu] of queue) {
+          groupKeys.add(gn);
+          groupKeys.add(gu);
+        }
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const g of p.groups) {
+            if (g.parent && groupKeys.has(g.parent) && !groupKeys.has(g.uuid)) {
+              groupKeys.add(g.name);
+              groupKeys.add(g.uuid);
+              changed = true;
+            }
+          }
+        }
+        return p.elements.filter(
+          (e) => e.type !== "locator" && (e.name === elKey || e.uuid === elKey || e.parent !== null && groupKeys.has(e.parent))
+        );
+      };
+      const resolveBoxes = (op) => {
+        if (!op.target) {
+          return [{ x0: 0, y0: 0, w: tex.width, h: tex.height, normalized: false }];
+        }
+        const cubes = collectTargetCubes(String(op.target.element || "*"));
+        const faceList = op.target.faces === "all" ? ["north", "east", "south", "west", "up", "down"] : Array.isArray(op.target.faces) ? op.target.faces : op.target.face ? [op.target.face] : ["north", "east", "south", "west", "up", "down"];
+        const boxes = [];
+        for (const c of cubes) {
+          for (const fn of faceList) {
+            const f = c.faces[fn];
+            if (!f) continue;
+            const x0 = Math.min(f.uv[0], f.uv[2]);
+            const y0 = Math.min(f.uv[1], f.uv[3]);
+            const w = Math.max(1, Math.abs(f.uv[2] - f.uv[0]));
+            const h = Math.max(1, Math.abs(f.uv[3] - f.uv[1]));
+            boxes.push({ x0, y0, w, h, normalized: true });
+          }
+        }
+        return boxes;
+      };
+      let executed = 0;
+      for (const op of rawOps) {
+        const kind = String(op.type || op.op || "rect");
+        const opacity = op.opacity !== void 0 ? Math.max(0, Math.min(1, Number(op.opacity))) : 1;
         const col = parseColor(op.color || "#ffffff");
-        if (kind === "fill_rect" || kind === "rect") {
-          fillRect(tex, Number(op.x || 0), Number(op.y || 0), Number(op.width || op.w || 1), Number(op.height || op.h || 1), col);
-        } else if (kind === "pixel" || kind === "set_pixel") {
-          setPixel(tex, Number(op.x || 0), Number(op.y || 0), col);
-        } else if (kind === "pixels" && Array.isArray(op.pixels)) {
-          for (const px of op.pixels) {
-            setPixel(tex, Number(px.x || px[0] || 0), Number(px.y || px[1] || 0), parseColor(px.color || px[2] || op.color));
+        const col2 = parseColor(op.color2 || op.color || "#000000");
+        const boxes = resolveBoxes(op);
+        for (const box of boxes) {
+          const mapX = (v) => box.normalized ? box.x0 + v * box.w : v;
+          const mapY = (v) => box.normalized ? box.y0 + v * box.h : v;
+          const rx0 = Array.isArray(op.from) ? Math.floor(mapX(Number(op.from[0]))) : Math.floor(Number(op.x ?? box.x0));
+          const ry0 = Array.isArray(op.from) ? Math.floor(mapY(Number(op.from[1]))) : Math.floor(Number(op.y ?? box.y0));
+          const rx1 = Array.isArray(op.to) ? Math.ceil(mapX(Number(op.to[0])) + (box.normalized ? 0 : 1)) : op.width !== void 0 || op.w !== void 0 ? rx0 + Math.max(1, Number(op.width ?? op.w)) : box.x0 + box.w;
+          const ry1 = Array.isArray(op.to) ? Math.ceil(mapY(Number(op.to[1])) + (box.normalized ? 0 : 1)) : op.height !== void 0 || op.h !== void 0 ? ry0 + Math.max(1, Number(op.height ?? op.h)) : box.y0 + box.h;
+          const sx = Math.max(0, Math.min(rx0, rx1));
+          const ex = Math.min(tex.width, Math.max(rx0, rx1));
+          const sy = Math.max(0, Math.min(ry0, ry1));
+          const ey = Math.min(tex.height, Math.max(ry0, ry1));
+          if (kind === "fill_rect" || kind === "rect" || kind === "fill") {
+            const filled = op.filled !== false;
+            for (let y = sy; y < ey; y++) {
+              for (let x = sx; x < ex; x++) {
+                if (filled || x === sx || x === ex - 1 || y === sy || y === ey - 1) {
+                  blendPixel(x, y, col, opacity);
+                }
+              }
+            }
+          } else if (kind === "clear") {
+            for (let y = sy; y < ey; y++) {
+              for (let x = sx; x < ex; x++) {
+                setPixel(tex, x, y, [0, 0, 0, 0]);
+              }
+            }
+          } else if (kind === "pixel" || kind === "set_pixel" || kind === "pixels") {
+            if (Array.isArray(op.pixels)) {
+              for (const px of op.pixels) {
+                const pxX = Array.isArray(px) ? mapX(Number(px[0])) : Number(px.x ?? 0);
+                const pxY = Array.isArray(px) ? mapY(Number(px[1])) : Number(px.y ?? 0);
+                const pxCol = !Array.isArray(px) && px.color ? parseColor(px.color) : col;
+                blendPixel(pxX, pxY, pxCol, opacity);
+              }
+            } else {
+              blendPixel(Number(op.x ?? sx), Number(op.y ?? sy), col, opacity);
+            }
+          } else if (kind === "line") {
+            const lx0 = Array.isArray(op.from) ? mapX(Number(op.from[0])) : Number(op.x1 ?? op.x ?? sx);
+            const ly0 = Array.isArray(op.from) ? mapY(Number(op.from[1])) : Number(op.y1 ?? op.y ?? sy);
+            const lx1 = Array.isArray(op.to) ? mapX(Number(op.to[0])) : Number(op.x2 ?? lx0);
+            const ly1 = Array.isArray(op.to) ? mapY(Number(op.to[1])) : Number(op.y2 ?? ly0);
+            const steps = Math.max(1, Math.ceil(Math.hypot(lx1 - lx0, ly1 - ly0)));
+            const halfT = Math.max(0, Math.floor((Number(op.thickness || 1) - 1) / 2));
+            for (let s = 0; s <= steps; s++) {
+              const cx = Math.round(lx0 + (lx1 - lx0) * s / steps);
+              const cy = Math.round(ly0 + (ly1 - ly0) * s / steps);
+              for (let dy = -halfT; dy <= halfT; dy++) {
+                for (let dx = -halfT; dx <= halfT; dx++) {
+                  blendPixel(cx + dx, cy + dy, col, opacity);
+                }
+              }
+            }
+          } else if (kind === "ellipse") {
+            const cx = Array.isArray(op.center) ? mapX(Number(op.center[0])) : (sx + ex) * 0.5;
+            const cy = Array.isArray(op.center) ? mapY(Number(op.center[1])) : (sy + ey) * 0.5;
+            const radX = Array.isArray(op.radius) ? Math.max(0.5, Number(op.radius[0]) * (box.normalized ? box.w : 1)) : Math.max(0.5, Number(op.radius ?? 1) * (box.normalized ? box.w : 1));
+            const radY = Array.isArray(op.radius) ? Math.max(0.5, Number(op.radius[1]) * (box.normalized ? box.h : 1)) : Math.max(0.5, Number(op.radius ?? 1) * (box.normalized ? box.h : 1));
+            for (let y = Math.floor(cy - radY); y <= Math.ceil(cy + radY); y++) {
+              for (let x = Math.floor(cx - radX); x <= Math.ceil(cx + radX); x++) {
+                const d = ((x - cx) / radX) ** 2 + ((y - cy) / radY) ** 2;
+                if (d <= 1) blendPixel(x, y, col, opacity);
+              }
+            }
+          } else if (kind === "gradient") {
+            const stops = Array.isArray(op.stops) && op.stops.length ? op.stops.map((st) => {
+              const c = parseColor(st.color);
+              if (st.opacity !== void 0) c[3] = Math.round(Math.max(0, Math.min(1, Number(st.opacity))) * 255);
+              return { at: Number(st.at ?? 0), rgba: c };
+            }).sort((a, b) => a.at - b.at) : [
+              { at: 0, rgba: col },
+              { at: 1, rgba: col2 }
+            ];
+            const spanH = Math.max(1, ey - sy - 1);
+            for (let y = sy; y < ey; y++) {
+              const t = ey - sy <= 1 ? 0 : (y - sy) / spanH;
+              let s0 = stops[0];
+              let s1 = stops[stops.length - 1];
+              for (let i = 0; i < stops.length - 1; i++) {
+                if (t >= stops[i].at && t <= stops[i + 1].at) {
+                  s0 = stops[i];
+                  s1 = stops[i + 1];
+                  break;
+                }
+              }
+              const seg = s1.at - s0.at;
+              const u = seg <= 1e-6 ? 0 : Math.max(0, Math.min(1, (t - s0.at) / seg));
+              const mixed = [
+                Math.round(s0.rgba[0] + (s1.rgba[0] - s0.rgba[0]) * u),
+                Math.round(s0.rgba[1] + (s1.rgba[1] - s0.rgba[1]) * u),
+                Math.round(s0.rgba[2] + (s1.rgba[2] - s0.rgba[2]) * u),
+                Math.round(s0.rgba[3] + (s1.rgba[3] - s0.rgba[3]) * u)
+              ];
+              for (let x = sx; x < ex; x++) {
+                blendPixel(x, y, mixed, opacity);
+              }
+            }
+          } else if (kind === "noise" || kind === "strands" || kind === "jagged_edge") {
+            let state = Math.floor(Number(op.seed ?? 1)) >>> 0 || 1;
+            const nextRand = () => {
+              state = Math.imul(state, 1664525) + 1013904223 >>> 0;
+              return state / 4294967296;
+            };
+            if (kind === "jagged_edge") {
+              const maxD = Math.max(1, Math.round(Number(op.depth ?? Math.max(1, (ey - sy) * 0.4))));
+              const minD = Math.max(0, Math.round(Number(op.min_depth ?? 0)));
+              const tw = Math.max(1, Math.round(Number(op.tooth_width ?? 2)));
+              const erase = op.mode !== "color";
+              for (let x = sx; x < ex; x += tw) {
+                const cut = minD + Math.floor(nextRand() * Math.max(1, maxD - minD + 1));
+                for (let dx = 0; dx < tw && x + dx < ex; dx++) {
+                  for (let dy = 0; dy < cut && sy + dy < ey; dy++) {
+                    if (erase) setPixel(tex, x + dx, sy + dy, [0, 0, 0, 0]);
+                    else blendPixel(x + dx, sy + dy, col, opacity);
+                  }
+                }
+              }
+            } else {
+              const density = Math.max(0, Math.min(1, Number(op.density ?? 0.15)));
+              for (let y = sy; y < ey; y++) {
+                for (let x = sx; x < ex; x++) {
+                  if (nextRand() < density) {
+                    const pick2 = op.color2 && nextRand() < 0.5 ? col2 : col;
+                    blendPixel(x, y, pick2, opacity);
+                  }
+                }
+              }
+            }
           }
-        } else if (kind === "line") {
-          const x0 = Number(op.x1 ?? op.x ?? 0), y0 = Number(op.y1 ?? op.y ?? 0);
-          const x1 = Number(op.x2 ?? x0), y1 = Number(op.y2 ?? y0);
-          const steps = Math.max(1, Math.hypot(x1 - x0, y1 - y0));
-          for (let s = 0; s <= steps; s++) {
-            setPixel(tex, Math.round(x0 + (x1 - x0) * s / steps), Math.round(y0 + (y1 - y0) * s / steps), col);
-          }
+          executed++;
         }
       }
       saveStateIfNeeded();
-      return { painted_operations: ops.length, texture: tex.name };
+      return { painted_operations: rawOps.length, executed_targets: executed, texture: tex.name };
     }
     // ────────── Animations & Keyframes ──────────
     case "create_animation": {
@@ -24863,17 +25110,35 @@ async function executeHeadlessCommand(command, params = {}) {
     }
     case "get_model_json": {
       const p = mustProject();
-      const fmt = String(params.format || "bedrock_geo");
+      const fmt = String(params.format || (p.format === "java_block" ? "java_block" : "bedrock_geo"));
       if (fmt === "bbmodel") return serializeBbmodel(p);
-      return serializeBedrockGeo(p);
+      if (fmt === "bedrock_geo") return serializeBedrockGeo(p);
+      if (fmt === "java_block") return serializeJavaBlock(p);
+      throw new Error(
+        `Format "${fmt}" is not supported by pure-Node headless get_model_json (supported: bbmodel, bedrock_geo, java_block). Connect a Blockbench Studio/Desktop window for "${fmt}".`
+      );
     }
     case "export_model": {
       const p = mustProject();
-      const fmt = String(params.format || "bedrock_geo");
-      const target = resolveDiskPath(String(params.path || `output/${p.name}.geo.json`));
+      const fmt = String(params.format || (p.format === "java_block" ? "java_block" : "bedrock_geo"));
+      const defaultExt = fmt === "bbmodel" ? ".bbmodel" : fmt === "java_block" ? ".json" : ".geo.json";
+      const target = resolveDiskPath(String(params.path || `output/${p.name}${defaultExt}`));
+      if (fmt !== "bbmodel" && fmt !== "bedrock_geo" && fmt !== "java_block") {
+        throw new Error(
+          `Export format "${fmt}" requires a Blockbench Studio/Desktop codec (pure-Node headless supports: bbmodel, bedrock_geo, java_block).`
+        );
+      }
       fs.mkdirSync(path.dirname(target), { recursive: true });
       if (fmt === "bbmodel") {
         fs.writeFileSync(target, JSON.stringify(serializeBbmodel(p), null, 2) + "\n");
+      } else if (fmt === "java_block") {
+        fs.writeFileSync(target, JSON.stringify(serializeJavaBlock(p), null, 2) + "\n");
+        if (p.textures[0] && params.export_texture !== false) {
+          const pngPath = target.replace(/\.json$/i, ".png");
+          if (pngPath !== target) {
+            fs.writeFileSync(pngPath, encodeRgbaPng(p.textures[0].width, p.textures[0].height, p.textures[0].rgba));
+          }
+        }
       } else {
         fs.writeFileSync(target, JSON.stringify(serializeBedrockGeo(p), null, 2) + "\n");
         if (p.textures[0] && params.export_texture !== false) {
@@ -35128,7 +35393,7 @@ function registerTools(server2) {
 }
 
 // server/src/server-factory.ts
-var SERVER_VERSION = "1.11.1-local.4";
+var SERVER_VERSION = "1.11.1-local.5";
 var SERVER_INSTRUCTIONS = [
   "Blockbench modeling conventions (Minecraft-style):",
   "- Units: 1 unit = 1/16 block (a standard block is 16x16x16). Y is up; the ground plane is y=0.",

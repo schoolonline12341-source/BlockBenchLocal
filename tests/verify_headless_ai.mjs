@@ -342,6 +342,143 @@ try {
     flatAddonCheck.status === 0 && /\[WARN\].*1 distinct.*paint_faces/i.test(flatAddonCheck.stdout || ''),
     flatAddonCheck.stdout,
   );
+
+  // 7. Recheck-4 coverage: java_block format creation + multi-op paint_texture + per-face paint_faces + genuine Java block JSON export + unsupported mesh export rejection
+  const jbCreated = runCli(['create_project', JSON.stringify({
+    name: 'brass_lantern',
+    format: 'java_block',
+    texture_width: 32,
+    texture_height: 32,
+  })]);
+  check('Headless java_block create_project succeeds', jbCreated.created === true && jbCreated.format === 'java_block');
+
+  const jbCubes = runCli(['add_cubes', JSON.stringify({
+    cubes: [
+      { name: 'base_plate', from: [4, 0, 4], to: [12, 2, 12] },
+      { name: 'lantern_core', from: [5, 2, 5], to: [11, 10, 11], origin: [8, 6, 8], rotation: [0, 22.5, 0] },
+    ],
+  })]);
+  check('Headless java_block add_cubes with single-axis rotation succeeds', jbCubes.added === 2);
+
+  runCli(['generate_texture_template', JSON.stringify({ name: 'lantern_tex', rearrange_uv: true })]);
+  const jbFacePaint = runCli(['paint_faces', JSON.stringify({
+    targets: [
+      { element: 'base_plate', faces: ['up', 'down'], color: '#744210' },
+      { element: 'base_plate', faces: ['north', 'east', 'south', 'west'], color: '#975a16' },
+      { element: 'lantern_core', faces: 'all', color: '#f6e05e' },
+    ],
+  })]);
+  check('Headless per-face paint_faces paints distinct subsets cleanly', jbFacePaint.painted_faces === 12);
+
+  const jbTexPaint = runCli(['paint_texture', JSON.stringify({
+    ops: [
+      {
+        type: 'gradient',
+        target: { element: 'lantern_core', faces: ['north', 'south', 'east', 'west'] },
+        stops: [
+          { at: 0, color: '#fefcbf' },
+          { at: 0.5, color: '#ecc94b' },
+          { at: 1, color: '#b7791f' },
+        ],
+      },
+      {
+        type: 'noise',
+        target: { element: 'base_plate', face: 'up' },
+        color: '#5f370e',
+        color2: '#b7791f',
+        density: 0.35,
+        seed: 7,
+      },
+      {
+        type: 'rect',
+        from: [0, 0],
+        to: [3, 3],
+        color: '#d69e2e',
+        filled: true,
+      },
+    ],
+  })]);
+  check(
+    'Headless multi-op paint_texture (gradient + noise + rect) executes all 3 ops across 6 target regions',
+    jbTexPaint.painted_operations === 3 && jbTexPaint.executed_targets === 6,
+    JSON.stringify(jbTexPaint),
+  );
+
+  const jbExportPath = path.join(tmpDir, 'brass_lantern.json');
+  const jbExported = runCli(['project_file', JSON.stringify({
+    action: 'export',
+    format: 'java_block',
+    path: jbExportPath,
+  })]);
+  const jbJson = JSON.parse(fs.readFileSync(jbExportPath, 'utf8'));
+  const jbPngPath = path.join(tmpDir, 'brass_lantern.png');
+  const jbPngExists = fs.existsSync(jbPngPath);
+  check(
+    'Headless java_block export produces genuine Minecraft Java block/item JSON (elements + faces + single-axis rotation) and PNG',
+    jbExported.exported === true &&
+      jbExported.format === 'java_block' &&
+      !('minecraft:geometry' in jbJson) &&
+      Array.isArray(jbJson.elements) &&
+      jbJson.elements.length === 2 &&
+      jbJson.elements[1].rotation?.axis === 'y' &&
+      jbJson.elements[1].rotation?.angle === 22.5 &&
+      jbPngExists,
+    JSON.stringify(jbJson),
+  );
+
+  const colorCountOut = execFileSync(
+    'python3',
+    [
+      '-c',
+      `
+import struct, sys, zlib
+raw = open(sys.argv[1], 'rb').read()
+pos = 8
+w = h = 0
+idat = bytearray()
+while pos < len(raw):
+    ln = struct.unpack('>I', raw[pos:pos+4])[0]
+    tag = raw[pos+4:pos+8]
+    chunk = raw[pos+8:pos+8+ln]
+    pos += 12 + ln
+    if tag == b'IHDR':
+        w, h = struct.unpack('>II', chunk[:8])
+    elif tag == b'IDAT':
+        idat.extend(chunk)
+scan = zlib.decompress(bytes(idat))
+stride = 1 + w * 4
+colors = set()
+for y in range(h):
+    row = scan[y*stride + 1 : (y+1)*stride]
+    for x in range(w):
+        rgba = tuple(row[x*4 : x*4+4])
+        if rgba[3] > 0:
+            colors.add(rgba)
+print(len(colors))
+`,
+      jbPngPath,
+    ],
+    { encoding: 'utf8' },
+  ).trim();
+  check(
+    'Headless paint_faces + multi-op paint_texture produces rich multi-color PNG (>= 10 distinct non-transparent RGBA colors)',
+    Number(colorCountOut) >= 10,
+    `distinct_colors=${colorCountOut}`,
+  );
+
+  const unsupportedGlb = spawnSync(
+    process.execPath,
+    [callScript, 'project_file', JSON.stringify({ action: 'export', format: 'glb', path: path.join(tmpDir, 'nope.glb') })],
+    {
+      cwd: root,
+      env: { ...process.env, BB_BRIDGE_PORT: '19299', BB_PURE_HEADLESS: '1', BB_HEADLESS_STATE_FILE: stateFile },
+      encoding: 'utf8',
+    },
+  );
+  check(
+    'Headless export_model rejects unsupported mesh codec ("glb") with explicit error instead of silent Bedrock fallback',
+    unsupportedGlb.status !== 0 && /requires a Blockbench Studio\/Desktop codec/i.test(`${unsupportedGlb.stdout}\n${unsupportedGlb.stderr}`),
+  );
 } catch (err) {
   console.error('HEADLESS AI TEST ERROR:', err);
   failures++;

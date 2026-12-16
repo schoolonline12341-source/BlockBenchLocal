@@ -8,6 +8,7 @@
 //     and virtual Studio filesystem path-traversal rejection (`400`)
 
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -267,6 +268,7 @@ try {
   failures++;
 } finally {
   proc.kill();
+  fs.rmSync(path.join(root, 'output', 'tmp'), { recursive: true, force: true });
 }
 
 console.log(failures ? `\n${failures} Studio/HTTP check(s) FAILED` : '\nALL STUDIO & STREAMABLE HTTP CHECKS PASSED');
