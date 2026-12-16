@@ -139,10 +139,7 @@ fn cmd_geo(args: &[String], json_mode: bool) -> Result<bool, String> {
         .map(PathBuf::from)
         .ok_or("geo requires `-o <out_dir>`")?;
     let id_override = flag_value(args, "--id").or_else(|| flag_value(args, "--identifier"));
-    let positional = positional_args(
-        args,
-        &["-o", "--out-dir", "--out", "--id", "--identifier"],
-    );
+    let positional = positional_args(args, &["-o", "--out-dir", "--out", "--id", "--identifier"]);
     let input = positional
         .first()
         .ok_or("geo requires `<model.bbmodel>` input path")?;
