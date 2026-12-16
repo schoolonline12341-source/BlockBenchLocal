@@ -2,10 +2,9 @@ name: CI
 
 on:
   push:
+    branches: ['**']
   pull_request:
-
-permissions:
-  contents: read
+    branches: [main]
 
 jobs:
   node-and-python:
@@ -13,47 +12,94 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
+          node-version: '22'
+          cache: 'npm'
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
       - name: Install locked dependencies
         run: npm ci
+
       - name: Strict TypeScript check (strict + noImplicitAny)
         run: npm run typecheck
+
       - name: Rebuild release bundles & verify zero drift in bundles/
         run: |
           npm run build:release
           git diff --exit-code bundles/ THIRD_PARTY_LICENSES.txt
+
       - name: Run all 8 automated verification suites
         run: npm test
 
   rust-bbtool:
     name: Rust Headless Model Doctor (bbtool)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bbtool
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
-      - name: Check Rust formatting
-        run: cargo fmt --manifest-path bbtool/Cargo.toml --all -- --check
-      - name: Run Clippy (-D warnings, offline, zero external crates)
-        run: cargo clippy --manifest-path bbtool/Cargo.toml --offline --all-targets -- -D warnings
-      - name: Run Rust unit & integration tests
-        run: cargo test --manifest-path bbtool/Cargo.toml --offline
-      - name: Build release binary
-        run: cargo build --manifest-path bbtool/Cargo.toml --release --offline
-      - name: End-to-end bbtool CLI verification on repo models & .mcaddon archives
+          components: rustfmt, clippy
+
+      - name: Format, Clippy (-D warnings), Unit Tests, Release Build & CLI E2E
         run: |
-          BBTOOL=./bbtool/target/release/bbtool
-          $BBTOOL validate examples/*.bbmodel output/mobs/*.bbmodel
-          $BBTOOL geo examples/forest_fox.bbmodel -o /tmp/ci_fox_geo --json
-          $BBTOOL check /tmp/ci_fox_geo/forest_fox.geo.json /tmp/ci_fox_geo/forest_fox.animation.json
-          $BBTOOL pack examples/forest_fox.bbmodel -o /tmp/ci_fox.mcaddon --seed ci-seed --json
-          $BBTOOL check /tmp/ci_fox.mcaddon
-          python3 mobkit/check_addon.py /tmp/ci_fox.mcaddon
-          $BBTOOL check output/addons/*.mcaddon
+          set +e
+          FAIL=0
+          run_check() {
+            local label="$1"
+            shift
+            echo "=== $label ==="
+            local out
+            out="$("$@" 2>&1)"
+            local rc=$?
+            echo "$out"
+            if [ $rc -ne 0 ]; then
+              local esc="${out//'%'/'%25'}"
+              esc="${esc//$'\r'/''}"
+              esc="${esc//$'\n'/'%0A'}"
+              echo "::error title=${label}::${esc:0:3500}"
+              FAIL=1
+            fi
+          }
+
+          run_check "rustfmt" cargo fmt --all -- --check
+          run_check "clippy" cargo clippy --all-targets --offline -- -D warnings
+          run_check "cargo-test" cargo test --offline
+          run_check "cargo-build" cargo build --release --offline
+
+          if [ -x ./target/release/bbtool ]; then
+            run_check "bbtool-e2e" bash -ec '
+              BIN="./target/release/bbtool"
+              for m in ../output/mobs/*.bbmodel ../examples/*.bbmodel; do
+                echo "Validating $m"
+                "$BIN" validate "$m" --json >/dev/null
+              done
+              mkdir -p /tmp/bbtool-ci
+              "$BIN" geo ../output/mobs/frost_golem.bbmodel \
+                --out /tmp/bbtool-ci/frost_golem.geo.json \
+                --anim /tmp/bbtool-ci/frost_golem.animation.json \
+                --textures /tmp/bbtool-ci/textures
+              python3 ../mobkit/validate_bedrock.py \
+                /tmp/bbtool-ci/frost_golem.geo.json \
+                /tmp/bbtool-ci/frost_golem.animation.json
+              "$BIN" pack ../output/mobs/frost_golem.bbmodel \
+                --id custom:ci_golem \
+                --name "CI Frost Golem" \
+                --out /tmp/bbtool-ci/ci_golem.mcaddon
+              "$BIN" check /tmp/bbtool-ci/ci_golem.mcaddon
+              python3 ../mobkit/check_addon.py /tmp/bbtool-ci/ci_golem.mcaddon
+              for a in ../output/addons/*.mcaddon; do
+                "$BIN" check "$a"
+              done
+            '
+          fi
+
+          exit $FAIL
