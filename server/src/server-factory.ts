@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { onExternalTools } from './bridge';
 import { registerTools, syncExternalTools } from './tools';
 
-export const SERVER_VERSION = '1.11.1-local.7';
+export const SERVER_VERSION = '1.11.1-local.8';
 
 export const SERVER_INSTRUCTIONS = [
   'Blockbench modeling conventions (Minecraft-style):',

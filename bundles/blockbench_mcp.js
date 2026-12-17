@@ -1,4 +1,4 @@
-/*! BlockBenchLocal 1.11.1-local.7 — Blockbench MCP Plugin (Desktop + Web Studio + API Compat Shim)
+/*! BlockBenchLocal 1.11.1-local.8 — Blockbench MCP Plugin (Desktop + Web Studio + API Compat Shim)
  * Base MCP Copyright (C) 2026 Renas Demirbas (GPL-3.0-or-later)
  * SPDX-License-Identifier: GPL-3.0-or-later
  */

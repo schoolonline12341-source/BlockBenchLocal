@@ -797,7 +797,7 @@ function serializeBbmodel(proj: HeadlessProject): Record<string, any> {
       const png = encodeRgbaPng(t.width, t.height, t.rgba);
       return {
         uuid: t.uuid,
-        id: String(idx),
+        id: t.id || String(idx),
         name: t.name.endsWith('.png') ? t.name : `${t.name}.png`,
         width: t.width,
         height: t.height,
@@ -957,6 +957,192 @@ function validateHeadlessShadeProps(
   return result;
 }
 
+interface JavaTexturePlanEntry {
+  key: string;
+  namespace: string;
+  relPath: string;
+  sprite: string;
+  force_translucent?: boolean;
+  texture: HeadlessTexture;
+}
+
+interface JavaTexturePlan {
+  texturesMap: Record<string, any>;
+  entries: JavaTexturePlanEntry[];
+}
+
+function sanitizeMcIdSegment(raw: string, fallback = ''): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
+function parseJavaTextureReference(
+  rawName: string,
+  fallbackLeaf = 'texture',
+): { namespace: string; relPath: string; sprite: string } {
+  const trimmed = String(rawName || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\.(png|jpe?g|webp|tga)$/i, '');
+  let namespace = 'minecraft';
+  let body = trimmed;
+  let hasExplicitColon = false;
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx >= 0) {
+    hasExplicitColon = true;
+    namespace = sanitizeMcIdSegment(trimmed.slice(0, colonIdx), 'minecraft');
+    body = trimmed.slice(colonIdx + 1);
+  }
+  const cleanSegments = body
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
+    .map((seg) => sanitizeMcIdSegment(seg, ''))
+    .filter(Boolean);
+  let relPath: string;
+  if (cleanSegments.length === 0) {
+    relPath = `block/${sanitizeMcIdSegment(fallbackLeaf, 'texture')}`;
+  } else if (cleanSegments.length === 1 && !hasExplicitColon) {
+    relPath = `block/${cleanSegments[0]}`;
+  } else {
+    relPath = cleanSegments.join('/');
+  }
+  const sprite = namespace === 'minecraft' ? relPath : `${namespace}:${relPath}`;
+  return { namespace, relPath, sprite };
+}
+
+function findHeadlessTextureIndex(textures: HeadlessTexture[], query: unknown): number {
+  if (typeof query === 'number') {
+    return Number.isInteger(query) && query >= 0 && query < textures.length ? query : -1;
+  }
+  const raw = String(query ?? '').trim();
+  if (!raw) return -1;
+  const q = raw.replace(/^#/, '');
+  const qLower = q.toLowerCase();
+  const qNoExt = qLower.replace(/\.(png|jpe?g|webp|tga)$/i, '');
+  const directIdx = textures.findIndex((t) => {
+    const tLower = t.name.toLowerCase();
+    const tNoExt = tLower.replace(/\.(png|jpe?g|webp|tga)$/i, '');
+    const ref = parseJavaTextureReference(t.name, 'texture');
+    return (
+      t.uuid === q ||
+      t.id === q ||
+      tLower === qLower ||
+      tNoExt === qNoExt ||
+      ref.sprite === qLower ||
+      ref.relPath === qNoExt
+    );
+  });
+  if (directIdx >= 0) return directIdx;
+  if (/^\d+$/.test(q)) {
+    const numIdx = Number(q);
+    if (numIdx >= 0 && numIdx < textures.length) return numIdx;
+  }
+  return -1;
+}
+
+function buildJavaBlockTexturePlan(proj: HeadlessProject): JavaTexturePlan {
+  if (proj.textures.length === 0) {
+    return { texturesMap: {}, entries: [] };
+  }
+  const slug = sanitizeMcIdSegment(proj.name || 'custom_block', 'custom_block');
+  const usedKeys = new Set<string>();
+  const usedLocations = new Set<string>();
+  const entries: JavaTexturePlanEntry[] = [];
+  const texturesMap: Record<string, any> = {};
+  let particleSprite: string | null = null;
+
+  proj.textures.forEach((t, idx) => {
+    let key = String(t.id ?? idx).trim() || String(idx);
+    if (usedKeys.has(key)) {
+      let suffix = idx;
+      while (usedKeys.has(String(suffix))) suffix++;
+      key = String(suffix);
+    }
+    usedKeys.add(key);
+
+    const parsed = parseJavaTextureReference(t.name, `${slug}_${idx}`);
+    const namespace = parsed.namespace;
+    let relPath = parsed.relPath;
+    if (usedLocations.has(`${namespace}:${relPath}`)) {
+      const baseRel = relPath;
+      let n = 1;
+      while (usedLocations.has(`${namespace}:${baseRel}_${n}`)) n++;
+      relPath = `${baseRel}_${n}`;
+    }
+    usedLocations.add(`${namespace}:${relPath}`);
+    const sprite = namespace === 'minecraft' ? relPath : `${namespace}:${relPath}`;
+
+    const entry: JavaTexturePlanEntry = {
+      key,
+      namespace,
+      relPath,
+      sprite,
+      ...(t.force_translucent ? { force_translucent: true } : {}),
+      texture: t,
+    };
+    entries.push(entry);
+
+    texturesMap[key] = t.force_translucent
+      ? { force_translucent: true, sprite }
+      : sprite;
+
+    if (t.particle) {
+      particleSprite = sprite;
+    } else if (idx === 0 && !particleSprite) {
+      particleSprite = sprite;
+    }
+  });
+
+  if (particleSprite && !('particle' in texturesMap)) {
+    texturesMap.particle = particleSprite;
+  }
+
+  return { texturesMap, entries };
+}
+
+function resolveJavaTextureOutputPath(modelJsonPath: string, namespace: string, relPath: string): string {
+  const resolvedModel = path.resolve(modelJsonPath);
+  const modelDir = path.dirname(resolvedModel);
+  const parsed = path.parse(modelDir);
+  const relFromRoot = modelDir.slice(parsed.root.length);
+  const segs = relFromRoot ? relFromRoot.split(path.sep).filter(Boolean) : [];
+  const relParts = relPath.split('/').filter((s) => s.length > 0 && s !== '.' && s !== '..');
+  if (relParts.length === 0) {
+    throw new Error(`Invalid empty Java texture path for model "${modelJsonPath}".`);
+  }
+  const pngRelParts = [...relParts.slice(0, -1), `${relParts[relParts.length - 1]}.png`];
+
+  // 1. Standard Minecraft Java resource-pack layout: .../assets/<modelNs>/models[/...]
+  for (let i = segs.length - 3; i >= 0; i--) {
+    if (segs[i] === 'assets' && segs[i + 2] === 'models') {
+      const assetsRoot = path.join(parsed.root, ...segs.slice(0, i + 1));
+      return resolveDiskPath(path.join(assetsRoot, namespace, 'textures', ...pngRelParts));
+    }
+  }
+
+  // 2. Pack subroot layout: .../models[/block|item|...]
+  for (let j = segs.length - 1; j >= Math.max(0, segs.length - 3); j--) {
+    if (segs[j] === 'models') {
+      const packSubroot = path.join(parsed.root, ...segs.slice(0, j));
+      if (namespace === 'minecraft') {
+        return resolveDiskPath(path.join(packSubroot, 'textures', ...pngRelParts));
+      }
+      return resolveDiskPath(path.join(packSubroot, 'assets', namespace, 'textures', ...pngRelParts));
+    }
+  }
+
+  // 3. Standalone export directory: <modelDir>/textures/<relPath>.png (or <modelDir>/assets/<ns>/textures/<relPath>.png)
+  if (namespace === 'minecraft') {
+    return resolveDiskPath(path.join(modelDir, 'textures', ...pngRelParts));
+  }
+  return resolveDiskPath(path.join(modelDir, 'assets', namespace, 'textures', ...pngRelParts));
+}
+
 function applyHeadlessFaceSpecs(
   faces: Record<string, FaceUv>,
   rawFaces: Record<string, any>,
@@ -989,12 +1175,16 @@ function applyHeadlessFaceSpecs(
       base.tint = Number(fSpec.tint);
     }
     if (fSpec.texture !== undefined) {
-      if (typeof fSpec.texture === 'number') {
-        base.texture = fSpec.texture;
+      const idx = findHeadlessTextureIndex(textures, fSpec.texture);
+      if (idx >= 0) {
+        base.texture = idx;
       } else {
-        const q = String(fSpec.texture).replace(/^#/, '');
-        const idx = textures.findIndex((t) => t.uuid === q || t.id === q || t.name === q);
-        base.texture = idx >= 0 ? idx : Number.isFinite(Number(q)) ? Number(q) : 0;
+        const q = String(fSpec.texture).trim().replace(/^#/, '');
+        if (/^\d+$/.test(q)) {
+          base.texture = Number(q);
+        } else {
+          throw new Error(`Texture "${fSpec.texture}" not found`);
+        }
       }
     }
     faces[fk] = base;
@@ -1091,11 +1281,7 @@ function serializeJavaBlock(proj: HeadlessProject): Record<string, any> {
   const th = Math.max(1, proj.texture_height || 16);
   const sx = 16 / tw;
   const sy = 16 / th;
-  const slug =
-    String(proj.name || 'custom_block')
-      .toLowerCase()
-      .replace(/[^a-z0-9_.-]+/g, '_')
-      .replace(/^_+|_+$/g, '') || 'custom_block';
+  const texPlan = buildJavaBlockTexturePlan(proj);
 
   const visibleCubes = proj.elements.filter((e) => e.type !== 'locator' && e.visibility !== false);
   const allErrors: string[] = [];
@@ -1118,7 +1304,7 @@ function serializeJavaBlock(proj: HeadlessProject): Record<string, any> {
     const faces: Record<string, any> = {};
     for (const dir of ['north', 'east', 'south', 'west', 'up', 'down']) {
       const f = c.faces[dir];
-      if (!f) continue;
+      if (!f || f.texture === null) continue;
       const rawUv = [f.uv[0] * sx, f.uv[1] * sy, f.uv[2] * sx, f.uv[3] * sy];
       if (rawUv.some((v) => !Number.isFinite(v) || v < -1e-3 || v > 16 + 1e-3)) {
         throw new Error(
@@ -1126,13 +1312,18 @@ function serializeJavaBlock(proj: HeadlessProject): Record<string, any> {
           `normalized Java block UVs must lie within [0, 16].`,
         );
       }
-      const texIdx = typeof f.texture === 'number' && f.texture >= 0 ? f.texture : 0;
-      const texId = proj.textures[texIdx]?.id ?? String(texIdx);
       const faceOut: Record<string, any> = {
         uv: rawUv.map((v) => Number(Math.max(0, Math.min(16, v)).toFixed(4))),
       };
       if (f.rotation) faceOut.rotation = f.rotation;
-      faceOut.texture = `#${texId}`;
+      if (texPlan.entries.length === 0) {
+        faceOut.texture = '#missing';
+      } else {
+        const texIdx = typeof f.texture === 'number' && f.texture >= 0 && f.texture < texPlan.entries.length
+          ? f.texture
+          : 0;
+        faceOut.texture = `#${texPlan.entries[texIdx].key}`;
+      }
       if (f.cullface) faceOut.cullface = f.cullface;
       if (typeof f.tint === 'number' && f.tint >= 0) faceOut.tintindex = f.tint;
       faces[dir] = faceOut;
@@ -1189,38 +1380,15 @@ function serializeJavaBlock(proj: HeadlessProject): Record<string, any> {
     return el;
   });
 
-  const texturesMap: Record<string, any> = {};
-  if (proj.textures.length > 0) {
-    let hasParticle = false;
-    for (const t of proj.textures) {
-      const tSlug =
-        String(t.name.replace(/\.png$/i, '') || slug)
-          .toLowerCase()
-          .replace(/[^a-z0-9_./-]+/g, '_')
-          .replace(/^_+|_+$/g, '') || slug;
-      const sprite = tSlug.includes('/') ? tSlug : `block/${tSlug}`;
-      const entry = t.force_translucent ? { force_translucent: true, sprite } : sprite;
-      texturesMap[t.id] = entry;
-      if (t.particle) {
-        texturesMap.particle = entry;
-        hasParticle = true;
-      }
-    }
-    if (!hasParticle) {
-      texturesMap.particle = texturesMap[proj.textures[0].id];
-    }
-  } else {
-    texturesMap['0'] = `block/${slug}`;
-    texturesMap.particle = `block/${slug}`;
-  }
-
   const out: Record<string, any> = {
     format_version: caps.version,
     credit: 'Made with BlockBenchLocal',
   };
   if (proj.ambientocclusion === false) out.ambientocclusion = false;
   out.texture_size = [tw, th];
-  out.textures = texturesMap;
+  if (Object.keys(texPlan.texturesMap).length > 0) {
+    out.textures = texPlan.texturesMap;
+  }
   if (proj.front_gui_light === true) out.gui_light = 'front';
   out.elements = elements;
   return out;
@@ -1861,10 +2029,16 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
           }
         }
       }
+      const existingIds = new Set(p.textures.map((t) => t.id));
+      let nextId = p.textures.length;
+      while (existingIds.has(String(nextId))) nextId++;
+      if (params.particle) {
+        for (const existing of p.textures) delete existing.particle;
+      }
       const tex: HeadlessTexture = {
         uuid: randomUUID(),
-        id: String(p.textures.length),
-        name: String(params.name || `texture_${p.textures.length}`),
+        id: String(nextId),
+        name: String(params.name || `texture_${nextId}`),
         width: w,
         height: h,
         ...(params.particle ? { particle: true } : {}),
@@ -1872,8 +2046,175 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
         rgba,
       };
       p.textures.push(tex);
+      const newIdx = p.textures.length - 1;
+      if (params.apply_to_all) {
+        for (const el of p.elements) {
+          if (el.type === 'locator') continue;
+          for (const fk of Object.keys(el.faces)) {
+            if (el.faces[fk]) el.faces[fk].texture = newIdx;
+          }
+        }
+      }
       saveStateIfNeeded();
-      return { created: true, uuid: tex.uuid, name: tex.name, width: w, height: h };
+      return {
+        created: true,
+        uuid: tex.uuid,
+        id: tex.id,
+        name: tex.name,
+        width: w,
+        height: h,
+        ...(tex.particle ? { particle: true } : {}),
+        ...(tex.force_translucent ? { force_translucent: true } : {}),
+      };
+    }
+
+    case 'import_texture': {
+      const p = mustProject();
+      if (!params.path) throw new Error('Missing "path" to an image file.');
+      const imgPath = resolveDiskPath(String(params.path));
+      const decoded = decodeRgbaPng(fs.readFileSync(imgPath));
+      const existingIds = new Set(p.textures.map((t) => t.id));
+      let nextId = p.textures.length;
+      while (existingIds.has(String(nextId))) nextId++;
+      if (params.particle) {
+        for (const existing of p.textures) delete existing.particle;
+      }
+      const tex: HeadlessTexture = {
+        uuid: randomUUID(),
+        id: String(nextId),
+        name: String(params.name || path.basename(imgPath)),
+        width: decoded.width,
+        height: decoded.height,
+        ...(params.particle ? { particle: true } : {}),
+        ...(params.force_translucent ? { force_translucent: true } : {}),
+        rgba: Buffer.from(decoded.rgba),
+      };
+      p.textures.push(tex);
+      saveStateIfNeeded();
+      return {
+        imported: true,
+        uuid: tex.uuid,
+        id: tex.id,
+        name: tex.name,
+        width: tex.width,
+        height: tex.height,
+        ...(tex.particle ? { particle: true } : {}),
+        ...(tex.force_translucent ? { force_translucent: true } : {}),
+      };
+    }
+
+    case 'apply_texture': {
+      const p = mustProject();
+      const texIdx = findHeadlessTextureIndex(p.textures, params.texture);
+      if (texIdx < 0) throw new Error(`Texture "${params.texture}" not found`);
+      const tex = p.textures[texIdx];
+
+      let targetCubes: HeadlessCube[];
+      if (Array.isArray(params.elements) && params.elements.length > 0) {
+        const matchedCubeSet = new Set<HeadlessCube>();
+        for (const rawId of params.elements) {
+          const id = String(rawId);
+          const lower = id.toLowerCase();
+          const direct = p.elements.filter((e) => e.type !== 'locator' && (e.uuid === id || e.name.toLowerCase() === lower));
+          const grps = p.groups.filter((g) => g.uuid === id || g.name.toLowerCase() === lower);
+          if (!direct.length && !grps.length) {
+            throw new Error(`Element or group not found: "${id}"`);
+          }
+          for (const d of direct) matchedCubeSet.add(d);
+          if (grps.length) {
+            const gKeys = new Set<string>();
+            for (const g of grps) {
+              gKeys.add(g.name);
+              gKeys.add(g.uuid);
+            }
+            let grown = true;
+            while (grown) {
+              grown = false;
+              for (const g of p.groups) {
+                if (g.parent && gKeys.has(g.parent) && !gKeys.has(g.uuid)) {
+                  gKeys.add(g.name);
+                  gKeys.add(g.uuid);
+                  grown = true;
+                }
+              }
+            }
+            for (const e of p.elements) {
+              if (e.type !== 'locator' && e.parent !== null && gKeys.has(e.parent)) {
+                matchedCubeSet.add(e);
+              }
+            }
+          }
+        }
+        targetCubes = [...matchedCubeSet];
+      } else {
+        targetCubes = p.elements.filter((e) => e.type !== 'locator');
+      }
+
+      const wantedFaces = Array.isArray(params.faces)
+        ? params.faces.map(String)
+        : ['north', 'south', 'east', 'west', 'up', 'down'];
+      for (const cube of targetCubes) {
+        for (const fk of wantedFaces) {
+          const f = cube.faces[fk];
+          if (!f) continue;
+          if (params.mode === 'blank' && f.texture !== undefined && f.texture !== null) continue;
+          f.texture = texIdx;
+        }
+      }
+      saveStateIfNeeded();
+      return {
+        applied_to: Array.isArray(params.elements) && params.elements.length > 0
+          ? targetCubes.map((c) => c.name)
+          : 'all elements',
+        mode: params.mode || 'all',
+        texture: tex.name,
+      };
+    }
+
+    case 'delete_texture': {
+      const p = mustProject();
+      const query = params.id ?? params.texture ?? params.name;
+      const delIdx = findHeadlessTextureIndex(p.textures, query);
+      if (delIdx < 0) throw new Error(`Texture "${query}" not found`);
+      const [removed] = p.textures.splice(delIdx, 1);
+      for (const el of p.elements) {
+        if (el.type === 'locator') continue;
+        for (const fk of Object.keys(el.faces)) {
+          const f = el.faces[fk];
+          if (!f || typeof f.texture !== 'number') continue;
+          if (f.texture === delIdx) {
+            f.texture = p.textures.length > 0 ? 0 : undefined;
+          } else if (f.texture > delIdx) {
+            f.texture -= 1;
+          }
+        }
+      }
+      saveStateIfNeeded();
+      return { deleted: removed.name, remaining: p.textures.length };
+    }
+
+    case 'set_cube_uv': {
+      const p = mustProject();
+      const cubes = Array.isArray(params.cubes) ? params.cubes : [];
+      if (!cubes.length) throw new Error('set_cube_uv: pass a non-empty "cubes" array.');
+      for (const u of cubes) {
+        const key = String(u.id || u.target || u.uuid || u.name || '');
+        const el = p.elements.find((e) => e.type !== 'locator' && (e.name === key || e.uuid === key));
+        if (!el) throw new Error(`Cube not found: "${key}"`);
+        if (u.box_uv !== undefined) el.box_uv = Boolean(u.box_uv);
+        if (u.mirror_uv !== undefined) el.mirror_uv = Boolean(u.mirror_uv);
+        if (Array.isArray(u.uv_offset)) {
+          el.uv_offset = [Number(u.uv_offset[0] || 0), Number(u.uv_offset[1] || 0)];
+          if (el.box_uv) {
+            el.faces = computeDefaultFaces(el.from, el.to, el.uv_offset[0], el.uv_offset[1]);
+          }
+        }
+        if (u.faces && typeof u.faces === 'object') {
+          applyHeadlessFaceSpecs(el.faces, u.faces, p.textures);
+        }
+      }
+      saveStateIfNeeded();
+      return { updated: cubes.length };
     }
 
     case 'generate_texture_template': {
@@ -1939,6 +2280,8 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
           name: t.name,
           width: t.width,
           height: t.height,
+          ...(t.particle ? { particle: true } : {}),
+          ...(t.force_translucent ? { force_translucent: true } : {}),
         })),
       };
     }
@@ -1955,9 +2298,9 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
       const texQuery = params.id ?? params.texture;
       let tex: HeadlessTexture | undefined;
       if (texQuery !== undefined) {
-        const q = String(texQuery).toLowerCase();
-        tex = p.textures.find((t) => t.uuid === texQuery || t.name.toLowerCase() === q || t.id === String(texQuery));
-        if (!tex) throw new Error(`Texture "${texQuery}" not found`);
+        const idx = findHeadlessTextureIndex(p.textures, texQuery);
+        if (idx < 0) throw new Error(`Texture "${texQuery}" not found`);
+        tex = p.textures[idx];
       } else {
         tex = p.textures[0];
       }
@@ -1997,6 +2340,22 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
             : params.face
               ? [params.face]
               : ['north', 'south', 'east', 'west', 'up', 'down'];
+        if (texQuery === undefined) {
+          for (const c of cubes) {
+            let foundFaceTex: HeadlessTexture | undefined;
+            for (const fk of wantedFaces) {
+              const f = c.faces[fk];
+              if (f && typeof f.texture === 'number' && p.textures[f.texture]) {
+                foundFaceTex = p.textures[f.texture];
+                break;
+              }
+            }
+            if (foundFaceTex) {
+              tex = foundFaceTex;
+              break;
+            }
+          }
+        }
         const fx = tex.width / (p.texture_width || tex.width);
         const fy = tex.height / (p.texture_height || tex.height);
         const pad = Math.max(0, Number(params.padding ?? 0));
@@ -2052,12 +2411,11 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
       if (!p.textures.length) {
         await executeHeadlessCommand('generate_texture_template', { name: `${p.name}_tex` });
       }
-      let tex = p.textures[0];
+      let explicitTex: HeadlessTexture | null = null;
       if (params.texture !== undefined) {
-        const q = String(params.texture).toLowerCase();
-        const found = p.textures.find((t) => t.uuid === params.texture || t.name.toLowerCase() === q || t.id === String(params.texture));
-        if (!found) throw new Error(`Texture "${params.texture}" not found`);
-        tex = found;
+        const idx = findHeadlessTextureIndex(p.textures, params.texture);
+        if (idx < 0) throw new Error(`Texture "${params.texture}" not found`);
+        explicitTex = p.textures[idx];
       }
 
       const validFaceKeys = new Set(['north', 'south', 'east', 'west', 'up', 'down']);
@@ -2105,9 +2463,15 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
       if (!targets.length) throw new Error('paint_faces: pass a non-empty "targets" array');
 
       // Validate all targets up front before mutating pixels
-      const jobs: Array<{ x: number; y: number; w: number; h: number; rgba: [number, number, number, number]; opacity: number }> = [];
-      const fx = tex.width / (p.texture_width || tex.width);
-      const fy = tex.height / (p.texture_height || tex.height);
+      const jobs: Array<{
+        tex: HeadlessTexture;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        rgba: [number, number, number, number];
+        opacity: number;
+      }> = [];
 
       for (const item of targets) {
         if (!item.color) throw new Error('paint_faces: each target needs a "color" (CSS string)');
@@ -2126,17 +2490,27 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
         for (const c of matchingCubes) {
           for (const fname of faceList) {
             const f = c.faces[fname];
-            if (!f) continue;
+            if (!f || f.texture === null) continue;
+            const jobTex = explicitTex ?? (
+              typeof f.texture === 'number' && p.textures[f.texture]
+                ? p.textures[f.texture]
+                : p.textures[0]
+            );
+            const fx = jobTex.width / (p.texture_width || jobTex.width);
+            const fy = jobTex.height / (p.texture_height || jobTex.height);
             const x = Math.round(Math.min(f.uv[0], f.uv[2]) * fx);
             const y = Math.round(Math.min(f.uv[1], f.uv[3]) * fy);
             const w = Math.max(1, Math.round(Math.abs(f.uv[2] - f.uv[0]) * fx));
             const h = Math.max(1, Math.round(Math.abs(f.uv[3] - f.uv[1]) * fy));
-            jobs.push({ x, y, w, h, rgba, opacity });
+            jobs.push({ tex: jobTex, x, y, w, h, rgba, opacity });
           }
         }
       }
 
+      const touchedNames: string[] = [];
       for (const job of jobs) {
+        const tex = job.tex;
+        if (!touchedNames.includes(tex.name)) touchedNames.push(tex.name);
         const sx = Math.max(0, job.x);
         const sy = Math.max(0, job.y);
         const ex = Math.min(tex.width, job.x + job.w);
@@ -2164,7 +2538,12 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
         }
       }
       saveStateIfNeeded();
-      return { painted_faces: jobs.length, painted: jobs.length, texture: tex.name };
+      return {
+        painted_faces: jobs.length,
+        painted: jobs.length,
+        texture: touchedNames[0] || p.textures[0]?.name || '',
+        textures: touchedNames,
+      };
     }
 
     case 'paint_texture': {
@@ -2187,12 +2566,11 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
       if (!p.textures.length) {
         await executeHeadlessCommand('create_texture', { name: `${p.name}_tex` });
       }
-      let tex = p.textures[0];
+      let explicitTex: HeadlessTexture | null = null;
       if (params.texture !== undefined) {
-        const q = String(params.texture).toLowerCase();
-        const found = p.textures.find((t) => t.uuid === params.texture || t.name.toLowerCase() === q || t.id === String(params.texture));
-        if (!found) throw new Error(`Texture "${params.texture}" not found`);
-        tex = found;
+        const idx = findHeadlessTextureIndex(p.textures, params.texture);
+        if (idx < 0) throw new Error(`Texture "${params.texture}" not found`);
+        explicitTex = p.textures[idx];
       }
 
       // Model-space Y extent across all non-locator cubes for gradient space: "world"
@@ -2255,6 +2633,7 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
       };
 
       type PreparedHeadlessOp = {
+        tex: HeadlessTexture;
         op: Record<string, any>;
         kind: string;
         opacity: number;
@@ -2266,9 +2645,6 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
         mapPoint: (pt: number[]) => [number, number];
         geo: HeadlessFaceGeo | null;
       };
-
-      const fx = tex.width / (p.texture_width || tex.width);
-      const fy = tex.height / (p.texture_height || tex.height);
 
       // Expand multi-face / group targets into per-face ops (matching plugin/src/handlers/paint.ts)
       const expandedOps: Array<{ op: Record<string, any>; cube?: HeadlessCube; faceKey?: string; index: number }> = [];
@@ -2297,7 +2673,7 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
         }
         for (const c of cubes) {
           for (const fk of wanted) {
-            if (!c.faces[fk]) continue;
+            if (!c.faces[fk] || c.faces[fk].texture === null) continue;
             matched++;
             expandedOps.push({ op: rawOp, cube: c, faceKey: String(fk), index: idx });
           }
@@ -2309,7 +2685,7 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
 
       const validTypes = new Set(['pixel', 'line', 'rect', 'ellipse', 'fill', 'gradient', 'clear', 'jagged_edge', 'noise', 'strands']);
 
-      // Validate and prepare EVERY op before touching any pixel on tex.rgba
+      // Validate and prepare EVERY op before touching any pixel on any texture
       const prepared: PreparedHeadlessOp[] = expandedOps.map(({ op, cube, faceKey, index }) => {
         const rawKind = String(op.type || op.op || '');
         const kind = rawKind === 'fill_rect' ? 'rect' : rawKind === 'set_pixel' || rawKind === 'pixels' ? 'pixel' : rawKind;
@@ -2382,6 +2758,13 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
 
         if (cube && faceKey) {
           const face = cube.faces[faceKey];
+          const opTex = explicitTex ?? (
+            typeof face.texture === 'number' && p.textures[face.texture]
+              ? p.textures[face.texture]
+              : p.textures[0]
+          );
+          const fx = opTex.width / (p.texture_width || opTex.width);
+          const fy = opTex.height / (p.texture_height || opTex.height);
           const x1 = Math.min(face.uv[0], face.uv[2]) * fx;
           const y1 = Math.min(face.uv[1], face.uv[3]) * fy;
           const w = Math.abs(face.uv[2] - face.uv[0]) * fx;
@@ -2399,10 +2782,11 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
             Math.round(geo.rect[0] + pt[0] * Math.max(0, geo.rect[2] - 1)),
             Math.round(geo.rect[1] + pt[1] * Math.max(0, geo.rect[3] - 1)),
           ];
-          return { op, kind, opacity, col, col2, rootCol, stops, map, mapPoint, geo };
+          return { tex: opTex, op, kind, opacity, col, col2, rootCol, stops, map, mapPoint, geo };
         }
+        const opTex = explicitTex ?? p.textures[0];
         const map = (pt: number[]): [number, number] => [Math.round(pt[0]), Math.round(pt[1])];
-        return { op, kind, opacity, col, col2, rootCol, stops, map, mapPoint: map, geo: null };
+        return { tex: opTex, op, kind, opacity, col, col2, rootCol, stops, map, mapPoint: map, geo: null };
       });
 
       const isOutlineOp = (op: Record<string, any>): boolean =>
@@ -2434,8 +2818,10 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
         return [...last.rgba] as [number, number, number, number];
       };
 
+      const touchedTexNames: string[] = [];
       for (const item of prepared) {
-        const { op, kind, opacity, col, col2, rootCol, stops, map, mapPoint, geo } = item;
+        const { tex, op, kind, opacity, col, col2, rootCol, stops, map, mapPoint, geo } = item;
+        if (!touchedTexNames.includes(tex.name)) touchedTexNames.push(tex.name);
 
         // Compute active clip window (explicit op.clip intersected with face rect / texture bounds)
         let clipX0 = geo ? Math.max(0, geo.rect[0]) : 0;
@@ -2806,7 +3192,8 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
         ops_requested: rawOps.length,
         painted_operations: rawOps.length,
         executed_targets: prepared.length,
-        texture: tex.name,
+        texture: touchedTexNames[0] || p.textures[0]?.name || '',
+        textures: touchedTexNames,
       };
     }
 
@@ -3070,7 +3457,7 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
           `(pure-Node headless supports: bbmodel, bedrock_geo, java_block).`,
         );
       }
-      // Validate and serialize BEFORE creating directories or writing any artifact on disk (Recheck-5 F2)
+      // Validate and serialize BEFORE creating directories or writing any artifact on disk (Recheck-5 F2 & Recheck-7 N3)
       const doc = fmt === 'bbmodel'
         ? serializeBbmodel(p)
         : fmt === 'java_block'
@@ -3078,17 +3465,48 @@ export async function executeHeadlessCommand(command: string, params: any = {}):
           : serializeBedrockGeo(p);
       const serialized = JSON.stringify(doc, null, 2) + '\n';
 
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, serialized);
-      if (fmt !== 'bbmodel' && p.textures[0] && params.export_texture !== false) {
-        const pngPath = fmt === 'java_block'
-          ? target.replace(/\.json$/i, '.png')
-          : target.replace(/(\.geo)?\.json$/i, '.png');
+      const pendingPngWrites: Array<{ key?: string; sprite?: string; path: string; bytes: Buffer }> = [];
+      if (fmt === 'java_block' && params.export_texture !== false) {
+        const texPlan = buildJavaBlockTexturePlan(p);
+        for (const entry of texPlan.entries) {
+          const pngPath = resolveJavaTextureOutputPath(target, entry.namespace, entry.relPath);
+          if (pngPath === target) {
+            throw new Error(`Java texture output path "${pngPath}" collides with model JSON path.`);
+          }
+          pendingPngWrites.push({
+            key: entry.key,
+            sprite: entry.sprite,
+            path: pngPath,
+            bytes: encodeRgbaPng(entry.texture.width, entry.texture.height, entry.texture.rgba),
+          });
+        }
+      } else if (fmt === 'bedrock_geo' && p.textures[0] && params.export_texture !== false) {
+        const pngPath = target.replace(/(\.geo)?\.json$/i, '.png');
         if (pngPath !== target) {
-          fs.writeFileSync(pngPath, encodeRgbaPng(p.textures[0].width, p.textures[0].height, p.textures[0].rgba));
+          pendingPngWrites.push({
+            path: pngPath,
+            bytes: encodeRgbaPng(p.textures[0].width, p.textures[0].height, p.textures[0].rgba),
+          });
         }
       }
-      return { exported: true, format: fmt, path: target };
+
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, serialized);
+      for (const w of pendingPngWrites) {
+        fs.mkdirSync(path.dirname(w.path), { recursive: true });
+        fs.writeFileSync(w.path, w.bytes);
+      }
+
+      const outResult: Record<string, any> = { exported: true, format: fmt, path: target };
+      if (fmt === 'java_block') {
+        outResult.texture_paths = pendingPngWrites.map((w) => w.path);
+        outResult.textures = Object.fromEntries(
+          pendingPngWrites.map((w) => [w.key!, { sprite: w.sprite!, path: w.path }]),
+        );
+      } else if (pendingPngWrites.length > 0) {
+        outResult.texture_paths = pendingPngWrites.map((w) => w.path);
+      }
+      return outResult;
     }
 
     case 'export_animations': {
