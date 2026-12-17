@@ -1,4 +1,4 @@
-BlockBenchLocal 1.11.1-local.7 bundles the following third-party packages.
+BlockBenchLocal 1.11.1-local.8 bundles the following third-party packages.
 Each one is distributed under the license reproduced below.
 
 ------------------------------------------------------------------------------

@@ -411,19 +411,26 @@ try {
     path: jbExportPath,
   })]);
   const jbJson = JSON.parse(fs.readFileSync(jbExportPath, 'utf8'));
-  const jbPngPath = path.join(tmpDir, 'brass_lantern.png');
+  const jbPngPath = path.join(tmpDir, 'textures', 'block', 'lantern_tex.png');
   const jbPngExists = fs.existsSync(jbPngPath);
+  const jbNoOrphanStemPng = !fs.existsSync(path.join(tmpDir, 'brass_lantern.png'));
   check(
-    'Headless java_block export produces genuine Minecraft Java block/item JSON (elements + faces + single-axis rotation) and PNG',
+    'Headless java_block export produces genuine Minecraft Java block/item JSON (elements + faces + single-axis rotation) and matching resource-pack PNG',
     jbExported.exported === true &&
       jbExported.format === 'java_block' &&
       !('minecraft:geometry' in jbJson) &&
+      jbJson.textures?.['0'] === 'block/lantern_tex' &&
+      jbJson.textures?.particle === 'block/lantern_tex' &&
+      Array.isArray(jbExported.texture_paths) &&
+      jbExported.texture_paths.length === 1 &&
+      jbExported.texture_paths[0] === jbPngPath &&
       Array.isArray(jbJson.elements) &&
       jbJson.elements.length === 2 &&
       jbJson.elements[1].rotation?.axis === 'y' &&
       jbJson.elements[1].rotation?.angle === 22.5 &&
-      jbPngExists,
-    JSON.stringify(jbJson),
+      jbPngExists &&
+      jbNoOrphanStemPng,
+    JSON.stringify({ jbExported, jbJson }),
   );
 
   const colorCountOut = execFileSync(
@@ -1070,6 +1077,244 @@ print(len(colors))
       upgradeGuardExport.status !== 0 &&
         /old_unshaded[\s\S]*shade_direction_override/i.test(`${upgradeGuardExport.stdout}\n${upgradeGuardExport.stderr}`) &&
         !fs.existsSync(upgradeGuardPath),
+    );
+  }
+
+  // 11. Recheck-7 N3: Java texture map names match emitted PNG files (single custom-named texture, multi-texture, resource-pack & namespace layouts)
+  {
+    const listPngFilesRecursive = (dir) => {
+      const out = [];
+      if (!fs.existsSync(dir)) return out;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...listPngFilesRecursive(full));
+        else if (entry.isFile() && entry.name.toLowerCase().endsWith('.png')) out.push(full);
+      }
+      return out.sort();
+    };
+
+    const resolveJavaSpriteFromModel = (modelJsonPath, rawTexVal) => {
+      const sprite = typeof rawTexVal === 'string' ? rawTexVal : rawTexVal?.sprite;
+      if (typeof sprite !== 'string' || !sprite) return null;
+      const colon = sprite.indexOf(':');
+      const ns = colon >= 0 ? sprite.slice(0, colon) : 'minecraft';
+      const rel = colon >= 0 ? sprite.slice(colon + 1) : sprite;
+      const modelDir = path.dirname(path.resolve(modelJsonPath));
+      const parsed = path.parse(modelDir);
+      const segs = modelDir.slice(parsed.root.length).split(path.sep).filter(Boolean);
+      for (let i = segs.length - 3; i >= 0; i--) {
+        if (segs[i] === 'assets' && segs[i + 2] === 'models') {
+          const assetsRoot = path.join(parsed.root, ...segs.slice(0, i + 1));
+          return path.join(assetsRoot, ns, 'textures', ...rel.split('/')) + '.png';
+        }
+      }
+      if (ns === 'minecraft') {
+        return path.join(modelDir, 'textures', ...rel.split('/')) + '.png';
+      }
+      return path.join(modelDir, 'assets', ns, 'textures', ...rel.split('/')) + '.png';
+    };
+
+    const sameRgba = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+
+    // Probe 1 (Exact N3 Case 1): single texture named "lamp_skin", exported to "lamp_model_single.json"
+    const n3SingleDir = path.join(tmpDir, 'n3_single');
+    runCli(['create_project', JSON.stringify({ name: 'lamp_proj', format: 'java_block', texture_width: 16, texture_height: 16 })]);
+    runCli(['create_texture', JSON.stringify({ name: 'lamp_skin', width: 16, height: 16, fill_color: '#ffaa22' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'lamp_body', from: [4, 0, 4], to: [12, 12, 12] }],
+    })]);
+    const singleJsonPath = path.join(n3SingleDir, 'lamp_model_single.json');
+    const singleExportRes = runCli(['project_file', JSON.stringify({
+      action: 'export',
+      format: 'java_block',
+      path: singleJsonPath,
+    })]);
+    const singleDoc = JSON.parse(fs.readFileSync(singleJsonPath, 'utf8'));
+    const singlePngFiles = listPngFilesRecursive(n3SingleDir);
+    const singleExpectedPng = path.join(n3SingleDir, 'textures', 'block', 'lamp_skin.png');
+    const singleResolvedPaths = Object.values(singleDoc.textures || {}).map((v) => resolveJavaSpriteFromModel(singleJsonPath, v));
+    const singleImg = readPngPixels(singleExpectedPng);
+    check(
+      'Recheck-7 N3 (single custom texture): lamp_model_single.json maps "0" & "particle" to "block/lamp_skin" and emits matching textures/block/lamp_skin.png with exact pixels (no orphan lamp_model_single.png)',
+      singleExportRes.exported === true &&
+        singleDoc.textures?.['0'] === 'block/lamp_skin' &&
+        singleDoc.textures?.particle === 'block/lamp_skin' &&
+        singlePngFiles.length === 1 &&
+        singlePngFiles[0] === singleExpectedPng &&
+        !fs.existsSync(path.join(n3SingleDir, 'lamp_model_single.png')) &&
+        singleResolvedPaths.every((p) => p === singleExpectedPng && fs.existsSync(p)) &&
+        singleImg.width === 16 &&
+        singleImg.height === 16 &&
+        sameRgba(singleImg.pixelAt(8, 8), [255, 170, 34, 255]),
+      JSON.stringify({ singleExportRes, textures: singleDoc.textures, singlePngFiles }),
+    );
+
+    // Probe 2 (Exact N3 Case 2): two textures "gold_glass" & "wood_base" exported to "multi_tex_block.json" + apply_texture + per-face paint_faces
+    const n3MultiDir = path.join(tmpDir, 'n3_multi');
+    runCli(['create_project', JSON.stringify({ name: 'multi_tex_block', format: 'java_block', texture_width: 16, texture_height: 16 })]);
+    runCli(['create_texture', JSON.stringify({
+      name: 'gold_glass',
+      width: 16,
+      height: 16,
+      fill_color: '#102030',
+      force_translucent: true,
+    })]);
+    runCli(['create_texture', JSON.stringify({
+      name: 'wood_base',
+      width: 16,
+      height: 16,
+      fill_color: '#302010',
+      particle: true,
+    })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [
+        { name: 'glass_cage', from: [3, 4, 3], to: [13, 14, 13] },
+        { name: 'oak_plinth', from: [2, 0, 2], to: [14, 4, 14] },
+      ],
+    })]);
+    runCli(['apply_texture', JSON.stringify({ texture: 'gold_glass', elements: ['glass_cage'] })]);
+    runCli(['apply_texture', JSON.stringify({ texture: 'wood_base', elements: ['oak_plinth'] })]);
+    const multiPaintRes = runCli(['paint_faces', JSON.stringify({
+      targets: [
+        { element: 'glass_cage', faces: 'all', color: '#ffd700' },
+        { element: 'oak_plinth', faces: 'all', color: '#8b4513' },
+      ],
+    })]);
+    const multiJsonPath = path.join(n3MultiDir, 'multi_tex_block.json');
+    const multiExportRes = runCli(['project_file', JSON.stringify({
+      action: 'export',
+      format: 'java_block',
+      path: multiJsonPath,
+    })]);
+    const multiDoc = JSON.parse(fs.readFileSync(multiJsonPath, 'utf8'));
+    const multiPngFiles = listPngFilesRecursive(n3MultiDir);
+    const goldPngPath = path.join(n3MultiDir, 'textures', 'block', 'gold_glass.png');
+    const woodPngPath = path.join(n3MultiDir, 'textures', 'block', 'wood_base.png');
+    const allMultiEntriesResolve = Object.entries(multiDoc.textures || {}).every(([, val]) => {
+      const resolved = resolveJavaSpriteFromModel(multiJsonPath, val);
+      return Boolean(resolved && fs.existsSync(resolved));
+    });
+    const allFaceRefsValid = multiDoc.elements.every((el) =>
+      Object.values(el.faces).every((f) => {
+        const key = String(f.texture || '').replace(/^#/, '');
+        return key in (multiDoc.textures || {});
+      }),
+    );
+    const goldImg = readPngPixels(goldPngPath);
+    const woodImg = readPngPixels(woodPngPath);
+    check(
+      'Recheck-7 N3 (multi-texture Java export): emits both gold_glass.png & wood_base.png matching doc.textures, preserves #0/#1 face bindings, force_translucent, string particle, and distinct per-texture painted pixels',
+      multiExportRes.exported === true &&
+        multiPaintRes.painted_faces === 12 &&
+        multiDoc.textures?.['0']?.sprite === 'block/gold_glass' &&
+        multiDoc.textures?.['0']?.force_translucent === true &&
+        multiDoc.textures?.['1'] === 'block/wood_base' &&
+        multiDoc.textures?.particle === 'block/wood_base' &&
+        multiDoc.elements[0].faces.north.texture === '#0' &&
+        multiDoc.elements[1].faces.north.texture === '#1' &&
+        allMultiEntriesResolve &&
+        allFaceRefsValid &&
+        multiPngFiles.length === 2 &&
+        multiPngFiles.includes(goldPngPath) &&
+        multiPngFiles.includes(woodPngPath) &&
+        !fs.existsSync(path.join(n3MultiDir, 'multi_tex_block.png')) &&
+        sameRgba(goldImg.pixelAt(8, 6), [255, 215, 0, 255]) &&
+        sameRgba(woodImg.pixelAt(8, 8), [139, 69, 19, 255]),
+      JSON.stringify({ multiExportRes, textures: multiDoc.textures, multiPngFiles }),
+    );
+
+    // Probe 3: Full Minecraft Java resource-pack layout (assets/<ns>/models/block/...) + custom namespace + item/... + .bbmodel round-trip
+    const n3RpRoot = path.join(tmpDir, 'n3_resourcepack');
+    runCli(['create_project', JSON.stringify({ name: 'rp_lantern', format: 'java_block', texture_width: 16, texture_height: 16 })]);
+    runCli(['create_texture', JSON.stringify({ name: 'lanternmod:block/amber_lens', width: 16, height: 16, fill_color: '#ff8800' })]);
+    runCli(['create_texture', JSON.stringify({ name: 'item/iron_chain', width: 16, height: 16, fill_color: '#a0aec0' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [
+        {
+          name: 'lens',
+          from: [4, 2, 4],
+          to: [12, 10, 12],
+          faces: {
+            north: { texture: '#0' },
+            south: { texture: '#0' },
+            east: { texture: '#0' },
+            west: { texture: '#0' },
+            up: { texture: '#0' },
+            down: { texture: '#0' },
+          },
+        },
+        {
+          name: 'chain',
+          from: [7, 10, 7],
+          to: [9, 16, 9],
+          faces: {
+            north: { texture: 'item/iron_chain' },
+            south: { texture: 'item/iron_chain' },
+            east: { texture: 'item/iron_chain' },
+            west: { texture: 'item/iron_chain' },
+            up: { texture: 'item/iron_chain' },
+            down: { texture: 'item/iron_chain' },
+          },
+        },
+      ],
+    })]);
+    const rpBbmodelPath = path.join(tmpDir, 'n3_rp_roundtrip.bbmodel');
+    runCli(['project_file', JSON.stringify({ action: 'save', path: rpBbmodelPath })]);
+    runCli(['project_file', JSON.stringify({ action: 'close', force: true })]);
+    runCli(['project_file', JSON.stringify({ action: 'open', path: rpBbmodelPath })]);
+
+    const rpModelPath = path.join(n3RpRoot, 'assets', 'lanternmod', 'models', 'block', 'rp_lantern.json');
+    runCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: rpModelPath })]);
+    const rpDoc = JSON.parse(fs.readFileSync(rpModelPath, 'utf8'));
+    const rpPngFiles = listPngFilesRecursive(n3RpRoot);
+    const expectedLensPng = path.join(n3RpRoot, 'assets', 'lanternmod', 'textures', 'block', 'amber_lens.png');
+    const expectedChainPng = path.join(n3RpRoot, 'assets', 'minecraft', 'textures', 'item', 'iron_chain.png');
+    const lensImg = readPngPixels(expectedLensPng);
+    const chainImg = readPngPixels(expectedChainPng);
+    check(
+      'Recheck-7 N3 (resource-pack layout & custom namespace + .bbmodel round-trip): resolves assets/<ns>/textures/... for every namespace and folder',
+      rpDoc.textures?.['0'] === 'lanternmod:block/amber_lens' &&
+        rpDoc.textures?.['1'] === 'item/iron_chain' &&
+        rpDoc.elements[0].faces.north.texture === '#0' &&
+        rpDoc.elements[1].faces.north.texture === '#1' &&
+        rpPngFiles.length === 2 &&
+        rpPngFiles.includes(expectedLensPng) &&
+        rpPngFiles.includes(expectedChainPng) &&
+        Object.values(rpDoc.textures).every((v) => fs.existsSync(resolveJavaSpriteFromModel(rpModelPath, v))) &&
+        sameRgba(lensImg.pixelAt(4, 4), [255, 136, 0, 255]) &&
+        sameRgba(chainImg.pixelAt(4, 4), [160, 174, 192, 255]),
+      JSON.stringify({ textures: rpDoc.textures, rpPngFiles }),
+    );
+
+    // Probe 4: Duplicate texture name deduplication + path-traversal sanitization
+    const n3DedupDir = path.join(tmpDir, 'n3_dedup');
+    runCli(['create_project', JSON.stringify({ name: 'dedup_block', format: 'java_block', texture_width: 16, texture_height: 16 })]);
+    runCli(['create_texture', JSON.stringify({ name: 'panel', width: 16, height: 16, fill_color: '#ff0000' })]);
+    runCli(['create_texture', JSON.stringify({ name: 'panel', width: 16, height: 16, fill_color: '#00ff00' })]);
+    runCli(['create_texture', JSON.stringify({ name: '../../escape_attempt', width: 16, height: 16, fill_color: '#0000ff' })]);
+    runCli(['add_cubes', JSON.stringify({
+      cubes: [{ name: 'cube_all', from: [0, 0, 0], to: [16, 16, 16] }],
+    })]);
+    const dedupJsonPath = path.join(n3DedupDir, 'dedup_block.json');
+    runCli(['project_file', JSON.stringify({ action: 'export', format: 'java_block', path: dedupJsonPath })]);
+    const dedupDoc = JSON.parse(fs.readFileSync(dedupJsonPath, 'utf8'));
+    const dedupPngs = listPngFilesRecursive(n3DedupDir);
+    const p0 = resolveJavaSpriteFromModel(dedupJsonPath, dedupDoc.textures['0']);
+    const p1 = resolveJavaSpriteFromModel(dedupJsonPath, dedupDoc.textures['1']);
+    const p2 = resolveJavaSpriteFromModel(dedupJsonPath, dedupDoc.textures['2']);
+    check(
+      'Recheck-7 N3 (collision deduplication & traversal safety): duplicate texture names get distinct sprites/PNGs without clobbering pixels and "../" segments stay inside textures/',
+      dedupDoc.textures['0'] === 'block/panel' &&
+        dedupDoc.textures['1'] === 'block/panel_1' &&
+        dedupDoc.textures['2'] === 'block/escape_attempt' &&
+        dedupPngs.length === 3 &&
+        p0.startsWith(n3DedupDir + path.sep) &&
+        p1.startsWith(n3DedupDir + path.sep) &&
+        p2.startsWith(n3DedupDir + path.sep) &&
+        sameRgba(readPngPixels(p0).pixelAt(0, 0), [255, 0, 0, 255]) &&
+        sameRgba(readPngPixels(p1).pixelAt(0, 0), [0, 255, 0, 255]) &&
+        sameRgba(readPngPixels(p2).pixelAt(0, 0), [0, 0, 255, 255]),
+      JSON.stringify({ textures: dedupDoc.textures, dedupPngs }),
     );
   }
 } catch (err) {
