@@ -34,7 +34,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 # serve on http://127.0.0.1:8000/ (dashboard + MCP + REST)
 ./forge/target/release/forge serve
 
-# one-shot CLI (same41 tools as HTTP/MCP)
+# one-shot CLI (same 40 tools as HTTP/MCP)
 ./forge/target/release/forge tools
 ./forge/target/release/forge call model_create '{"name":"frost_wolf"}'
 ./forge/target/release/forge call bone_add    '{"name":"body","origin":[0,8,0]}'
@@ -70,7 +70,7 @@ Auth: set `auth_token` (config) or `FORGE_AUTH_TOKEN` — then every `POST` and
 `/files` requires `x-forge-token: <token>` (or `?token=`). The dashboard has a
 token field that persists to `localStorage`.
 
-## Tool catalog (41 tools)
+## Tool catalog (40 tools)
 
 **Modeling** — `model_create` `model_info` `bone_add` `bone_remove`
 `bone_list` `cube_add` `cube_update` `cube_remove` `cube_list` `cube_mirror`
@@ -181,7 +181,7 @@ integrity checker, CRC32 + zlib inflate.
 
 | Layer | Command |
 | --- | --- |
-| Unit (34 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
+| Unit (24 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
 | bbtool regression | `cargo test --manifest-path bbtool/Cargo.toml --offline` |
 | bbtool e2e | `bash scripts/verify_bbtool_e2e.sh` |
 | forge e2e (68 asserts) | `bash scripts/test_forge.sh` |
