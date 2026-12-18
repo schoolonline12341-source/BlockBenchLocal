@@ -1,0 +1,40 @@
+{
+  "host": "127.0.0.1",
+  "port": 8000,
+  "allow_non_loopback": false,
+  "session_path": "output/.forge-session.json",
+  "export_dir": "output/forge",
+  "skills_dir": "forge/skills",
+  "shell": {
+    "enabled": true,
+    "timeout_ms": 15000,
+    "max_output_bytes": 65536,
+    "deny": []
+  },
+  "disabled_tools": [],
+  "bridges": [
+    {
+      "name": "bb",
+      "enabled": true,
+      "command": ["node", "scripts/call-tool.mjs"],
+      "cwd": ".",
+      "timeout_ms": 60000
+    },
+    {
+      "name": "rea",
+      "enabled": false,
+      "command": ["npx", "rea-agents"],
+      "cwd": ".",
+      "timeout_ms": 60000
+    },
+    {
+      "name": "craft",
+      "enabled": false,
+      "command": ["craft-anything"],
+      "cwd": ".",
+      "timeout_ms": 60000
+    }
+  ],
+  "mcp_name": "bedrock-forge",
+  "mcp_version": "1.0.0"
+}

@@ -1,0 +1,191 @@
+# ⛏ bedrock-forge — headless, sandboxed, AI-native Bedrock entity forge
+
+**bedrock-forge** re-creates Blockbench's *Bedrock entity* pipeline as a
+pure-Rust, zero-GUI service: bones, cubes, box-UV packing, textures,
+animations, validation, `.bbmodel` ⇄ `.geo.json`⇄ `.mcaddon` export — exposed
+over **HTTP + MCP + REST + CLI** and driven through a **CDI (Container
+Dependency Injection)** tool registry so every part is customizable without
+recompiling.
+
+- **100 % Rust, zero external crates** (std only; builds `--offline`), reusing
+  the repo's battle-tested [`bbtool`](../bbtool/) library for validation,
+  geometry compile, packaging and integrity checks.
+- **Headless by design** — no browser, no GPU, no display. A software SVG
+  renderer gives agents eyes (`render_svg`).
+- **Sandboxed** — every path is jailed to `allowed_roots`; shell runs with a
+  scrubbed env, jailed cwd, hard timeouts and capped output.
+- **AI-first** — MCP transports, JSON Schemas on every tool, `/llms.txt`,
+  agent **skills**, and rea-style `evidence` / `limitations` in results.
+
+Design influences (patterns only, no code copied):
+[morluto/rea](https://github.com/morluto/rea) — MCP + agent skills +
+evidence-based answers ·
+[storytold/craft-anything](https://github.com/storytold/craft-anything) —
+pure-Rust *study → build → check → ready* loop, one engine behind CLI+MCP.
+
+---
+
+## Quick start
+
+```bash
+# build (zero deps, offline)
+cargo build --manifest-path forge/Cargo.toml --release --offline
+
+# serve on http://127.0.0.1:8000/ (dashboard + MCP + REST)
+./forge/target/release/forge serve
+
+# one-shot CLI (same41 tools as HTTP/MCP)
+./forge/target/release/forge tools
+./forge/target/release/forge call model_create '{"name":"frost_wolf"}'
+./forge/target/release/forge call bone_add    '{"name":"body","origin":[0,8,0]}'
+./forge/target/release/forge call cube_add    '{"name":"torso","parent":"body","from":[-3,8,-2],"to":[3,14,2]}'
+./forge/target/release/forge call uv_pack     '{}'
+./forge/target/release/forge call validate_model '{}'
+
+# stdio MCP for Claude Desktop / Cursor / VS Code
+./forge/target/release/forge mcp
+```
+
+End-to-end proof (boots a server and exercises **every** tool family):
+```bash
+bash scripts/test_forge.sh        # 68 assertions, expects ALL GREEN
+```
+
+## Server surface (default `127.0.0.1:8000`)
+
+| Route | What it does |
+| --- | --- |
+| `GET /` | interactive dashboard: tool picker, schema filler, runner, artifact links |
+| `GET /health` | liveness `{status, version, uptime}` |
+| `GET /status` | full runtime status: config, session, bridges, disabled tools |
+| `GET /llms.txt` | machine-readable playbook + entire tool catalog |
+| `GET /skills` · `GET /skills/<name>` | agent skill documents (`forge/skills/*.md`) |
+| `GET /api/tools` | tool catalog with JSON Schemas |
+| `POST /api/tools/<name>` | invoke one tool (body = arguments JSON) |
+| `POST /mcp` · `GET /mcp` | MCP streamable-HTTP transport (JSON-RPC 2.0) |
+| `GET /files` · `GET /files/<path>` | download exports from `export_dir` |
+| `OPTIONS *` | CORS preflight (the dashboard is a first-class client) |
+
+Auth: set `auth_token` (config) or `FORGE_AUTH_TOKEN` — then every `POST` and
+`/files` requires `x-forge-token: <token>` (or `?token=`). The dashboard has a
+token field that persists to `localStorage`.
+
+## Tool catalog (41 tools)
+
+**Modeling** — `model_create` `model_info` `bone_add` `bone_remove`
+`bone_list` `cube_add` `cube_update` `cube_remove` `cube_list` `cube_mirror`
+`uv_pack` `render_svg`
+**Texture** — `texture_generate` `texture_paint`
+**Animation** — `anim_create` `anim_list` `anim_remove` `keyframe_set`
+`keyframe_remove`
+**Pipeline** — `validate_model` `import_bbmodel` `import_geo`
+`import_animation` `export_bbmodel` `export_bedrock` `pack_mcaddon`
+`check_pack` `compare_models`
+**Agent utilities** — `status` `help` `fs_read` `fs_write` `fs_list`
+`fs_search` `shell_exec` `skills_list` `skill_get`
+**Bridges** — `bb_tools` `bb_call` (the repo's 75-tool Blockbench MCP engine)
+`bridge_call` (any configured external CLI, e.g. rea / craft-anything)
+
+Run `GET /api/tools` for JSON Schemas, or `forge tools`.
+
+## The canonical loop (study → build → check → ready)
+
+```
+STUDY   import_bbmodel {"path":"examples/forest_fox.bbmodel"}   # or import_geo
+BUILD   bone_add → cube_add → cube_mirror → uv_pack
+        texture_generate → texture_paint → anim_create → keyframe_set
+CHECK   validate_model            # OBB overlaps, ground contact, z-fighting…
+        compare_models {"a":orig,"b":recreated}   # similarity 0..1 + deltas
+        render_svg {"view":"iso"}                 # eyeball, zero GPU
+READY   export_bbmodel → export_bedrock → pack_mcaddon → check_pack
+        GET /files/…                               # download artifacts
+```
+
+The full walkthrough lives in `forge/skills/forge-playbook.md` (served at
+`/skills/forge-playbook`).
+
+## Configuration (the CDI layer)
+
+Precedence: **CLI flags > env > `forge.config.json` > defaults.**
+
+```jsonc
+{
+  "host": "127.0.0.1",            // bind address (loopback by default)
+  "port": 8000,
+  "allow_non_loopback": false,     // safety latch for 0.0.0.0 binds
+  "auth_token": null,              // or FORGE_AUTH_TOKEN
+  "session_path": "output/.forge-session.json",
+  "export_dir": "output/forge",
+  "skills_dir": "forge/skills",
+  "shell": { "enabled": true, "timeout_ms": 15000,
+             "max_output_bytes": 65536, "deny": [] },
+  "disabled_tools": ["shell_exec"],           // CDI: switch tools off
+  "bridges": [                                 // CDI: repoint ecosystems
+    { "name": "bb",     "enabled": true,
+      "command": ["node", "scripts/call-tool.mjs"], "cwd": "." },
+    { "name": "rea",    "enabled": false, "command": ["npx", "rea-agents"] },
+    { "name": "craft",  "enabled": false, "command": ["craft-anything"] }
+  ],
+  "mcp_name": "bedrock-forge", "mcp_version": "1.0.0"
+}
+```
+
+Env overrides: `FORGE_CONFIG` `FORGE_HOST` `FORGE_PORT` `FORGE_AUTH_TOKEN`
+`FORGE_ALLOW_NON_LOOPBACK=1` `FORGE_DISABLED_TOOLS=a,b`.
+
+**How CDI works here:** tools are `ToolDef`s (name + description + JSON Schema
++ handler `fn(&Ctx, &Json)`) registered into one `Container`. Handlers never
+touch globals — they receive the injected `Ctx` (config `RwLock`, session
+`RwLock`, clock). The HTTP layer, MCP transports and CLI all drive the *same*
+container, so enabling/disabling/replacing a tool or swapping a bridge is a
+config edit, not a code change.
+
+## Security model
+
+- **Path jail** — every read/write resolves through one canonicalizer:
+  `..` refused, canonical result must sit under `allowed_roots`.
+- **Shell jail** — `/bin/sh -c`, cwd jailed, env scrubbed (`PATH HOME LANG
+  TERM`), no stdin, hard kill at `timeout_ms`, output capped and drained
+  (never wedges the child), optional `deny` substrings.
+- **Bind policy** — loopback default; non-loopback requires
+  `allow_non_loopback`, and *without* a token `shell_exec` is force-disabled.
+- **Honest limits** — this is workspace discipline, not an OS container; the
+  shell still runs as your user. See `/skills/sandbox-and-safety`.
+
+## Architecture
+
+```
+forge/
+  src/main.rs        CLI: serve | tools | call | mcp
+  src/config.rs      config loading + env + bind policy
+  src/cdi.rs         CDI container: ToolDef registry + injected Ctx
+  src/http.rs        std-only HTTP/1.1 server (thread-per-conn) + routes
+  src/mcp.rs         MCP JSON-RPC (HTTP + stdio transports)
+  src/session.rs     one active .bbmodel, persisted after every mutation
+  src/bbwrite.rs     BbModel → Blockbench .bbmodel serializer
+  src/sandbox.rs     path jail + guarded process execution
+  src/uvx.rs         box-UV math (exact Blockbench/Minecraft layout)
+  src/pngx.rs        pure-Rust PNG encode/decode (stored-deflate zlib)
+  src/sha256.rs      evidence hashing
+  src/render.rs      headless SVG renderer (iso/front/side/top)
+  src/tools/*        the 41 tool handlers + JSON Schemas
+  src/dashboard.html zero-dependency dashboard (include_str!)
+  skills/*.md        agent skills served at /skills
+```
+
+Reused from `bbtool` (now a lib+bin): JSON, `.bbmodel` parsing, 15-axis OBB
+validation, Bedrock geometry/animation compile, `.mcaddon` ZIP packer,
+integrity checker, CRC32 + zlib inflate.
+
+## Testing
+
+| Layer | Command |
+| --- | --- |
+| Unit (34 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
+| bbtool regression | `cargo test --manifest-path bbtool/Cargo.toml --offline` |
+| bbtool e2e | `bash scripts/verify_bbtool_e2e.sh` |
+| forge e2e (68 asserts) | `bash scripts/test_forge.sh` |
+
+## License
+
+GPL-3.0-or-later (same as the rest of the repository).

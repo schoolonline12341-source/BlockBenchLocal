@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# bedrock-forge end-to-end test battery.
+# Builds the forge, boots it on a test port, exercises EVERY tool family
+# (modeling, textures, animation, validation, export, packaging, compare,
+# fs/shell/skills, the 75-tool Node bridge, MCP transports) plus sandbox
+# escape attempts — then reports a pass/fail summary.
+#
+# Usage:  bash scripts/test_forge.sh
+# Env:    FORGE_TEST_PORT (default 8010), FORGE_SKIP_BUILD=1
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+export PATH="${HOME}/.local/rust/bin:${PATH}"
+PORT="${FORGE_TEST_PORT:-8010}"
+BASE="http://127.0.0.1:${PORT}"
+BIN="$ROOT/forge/target/release/forge"
+PASS=0; FAIL=0; FAILED=()
+
+# check   → PASS when VALUE looks truthy (non-empty, not false/0/null)
+# refused → PASS when the call was blocked (VALUE false or empty)
+# expect_eq → PASS when VALUE == WANT exactly
+ok()   { PASS=$((PASS+1)); printf '  \033[32m[PASS]\033[0m %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); FAILED+=("$1"); printf '  \033[31m[FAIL]\033[0m %s\n' "$1"; }
+check() {
+  case "${2:-}" in ""|false|0|null|error) bad "$1 (got: ${2:-<empty>})" ;;
+    *) ok "$1" ;;
+  esac
+}
+refused() {
+  case "${2:-}" in false|""|null) ok "$1" ;;
+    *) bad "$1 (not refused: ${2:-<empty>})" ;;
+  esac
+}
+expect_eq() {
+  if [ "${2:-}" = "$3" ]; then ok "$1"; else bad "$1 (got '${2:-<empty>}', want '$3')"; fi
+}
+
+t() { curl -s -X POST "$BASE/api/tools/$1" -H 'content-type: application/json' -d "$2"; }
+
+echo "== bedrock-forge e2e (port ${PORT}) =="
+
+# --- build ---------------------------------------------------------------
+if [ "${FORGE_SKIP_BUILD:-0}" != "1" ] || [ ! -x "$BIN" ]; then
+  echo "-- building forge (release, offline) --"
+  cargo build --manifest-path forge/Cargo.toml --release --offline || exit 2
+fi
+
+# --- boot ----------------------------------------------------------------
+LOG="$(mktemp -t forge-e2e.XXXXXX.log)"
+FORGE_PORT="$PORT" "$BIN" serve >"$LOG" 2>&1 &
+SRV=$!
+trap 'kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null' EXIT
+for _ in $(seq 1 100); do
+  curl -sf "$BASE/health" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+curl -sf "$BASE/health" >/dev/null || { echo "server failed to start:"; cat "$LOG"; exit 2; }
+
+# --- static surface ------------------------------------------------------
+check "dashboard serves"         "$(curl -s "$BASE/" | grep -c 'bedrock-')"
+expect_eq "health endpoint"      "$(curl -s "$BASE/health" | jq -r .status)" "ok"
+check "llms.txt playbook"        "$(curl -s "$BASE/llms.txt" | grep -c 'Canonical workflow')"
+SKILLS_N=$(curl -s "$BASE/skills" | jq '.skills | length')
+check "skills list >= 4 (${SKILLS_N})" "$([ "${SKILLS_N:-0}" -ge 4 ] && echo true)"
+check "skill document"           "$(curl -s "$BASE/skills/bedrock-entity-authoring" | grep -c 'Box UV')"
+TOOLS_N=$(curl -s "$BASE/api/tools" | jq '.count')
+check "tool catalog >= 35 (${TOOLS_N})" "$([ "${TOOLS_N:-0}" -ge 35 ] && echo true)"
+expect_eq "status loopback"      "$(curl -s "$BASE/status" | jq -r .config.loopback)" "true"
+
+# --- build a model from scratch -----------------------------------------
+check "model_create"             "$(t model_create '{"name":"e2e_golem","texture_width":64,"texture_height":64}' | jq -r .ok)"
+check "bone_add root"            "$(t bone_add '{"name":"root","origin":[0,0,0]}' | jq -r .ok)"
+check "bone_add body"            "$(t bone_add '{"name":"body","parent":"root","origin":[0,8,0]}' | jq -r .ok)"
+check "bone_add leg_l"           "$(t bone_add '{"name":"leg_l","parent":"body","origin":[2,8,0]}' | jq -r .ok)"
+check "bone_add head"            "$(t bone_add '{"name":"head","parent":"body","origin":[0,14,0]}' | jq -r .ok)"
+check "bone_list count==4"       "$(t bone_list '{}' | jq -r 'select(.result.count==4) | .ok')"
+check "cube_add torso"           "$(t cube_add '{"name":"torso","parent":"body","from":[-3,8,-2],"to":[3,14,2]}' | jq -r .ok)"
+check "cube_add leg_l_c"         "$(t cube_add '{"name":"leg_l_c","parent":"leg_l","from":[0.5,0,-1.5],"to":[2.5,8,1.5]}' | jq -r .ok)"
+check "cube_add head"            "$(t cube_add '{"name":"head","parent":"head","from":[-2,14,-2],"to":[2,18,2]}' | jq -r .ok)"
+check "cube_mirror leg"          "$(t cube_mirror '{"name":"leg_l_c"}' | jq -r '.result.created[0]')"
+check "cube_list count==4"       "$(t cube_list '{}' | jq -r 'select(.result.count==4) | .ok')"
+check "uv_pack packed==4"        "$(t uv_pack '{}' | jq -r 'select(.result.packed==4) | .ok')"
+check "texture_generate faces"   "$(t texture_generate '{"style":"faces"}' | jq -r '.result.width')"
+check "texture_paint head north" "$(t texture_paint '{"element":"head","faces":["north"],"color":"#f2c9a0"}' | jq -r '.result.painted_pixels')"
+check "anim_create idle"         "$(t anim_create '{"name":"idle","length":2}' | jq -r .ok)"
+check "keyframe_set t0"          "$(t keyframe_set '{"animation":"idle","bone":"head","channel":"rotation","time":0,"value":[0,0,0]}' | jq -r .ok)"
+check "keyframe_set t1"          "$(t keyframe_set '{"animation":"idle","bone":"head","channel":"rotation","time":1,"value":[0,15,0]}' | jq -r .ok)"
+check "anim_list clips==1"       "$(t anim_list '{}' | jq -r 'select(.result.count==1) | .ok')"
+check "validate_model valid"     "$(t validate_model '{}' | jq -r '.result.valid')"
+check "render_svg iso"           "$(t render_svg '{"view":"iso"}' | jq -r '.result.svg' | grep -c '<svg')"
+expect_eq "model_info grounded"  "$(t model_info '{}' | jq -r .result.grounded_at_y0)" "true"
+
+# --- export ladder -------------------------------------------------------
+BBMODEL=$(t export_bbmodel '{}' | jq -r .result.path)
+check "export_bbmodel"           "$([ -f "${BBMODEL:-/nope}" ] && echo true)"
+check "export_bedrock files"     "$(t export_bedrock '{}' | jq -r '.result.files | length')"
+GEO=$(ls -t "$ROOT"/output/forge/*_bedrock/*.geo.json 2>/dev/null | head -1)
+expect_eq "geo.json 1.12.0"      "$(jq -r '.format_version' "$GEO" 2>/dev/null)" "1.12.0"
+MCADDON=$(t pack_mcaddon '{"namespace":"e2e"}' | jq -r .result.output)
+check "pack_mcaddon"             "$([ -f "${MCADDON:-/nope}" ] && echo true)"
+expect_eq "check_pack ok"        "$(t check_pack "{\"path\":\"$MCADDON\"}" | jq -r .result.ok)" "true"
+check "files listing"            "$(curl -s "$BASE/files" | jq '.files | length')"
+expect_eq "download mcaddon"     "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/files/$(basename "$MCADDON")")" "200"
+
+# --- study loop: import + compare roundtrip ------------------------------
+check "import_bbmodel fox bones" "$(t import_bbmodel '{"path":"examples/forest_fox.bbmodel"}' | jq -r '.result.session.bones')"
+FOX_OUT=$(t export_bbmodel '{"path":"output/forge/fox_roundtrip.bbmodel"}' | jq -r .result.path)
+check "fox roundtrip written"    "$([ -f "${FOX_OUT:-/nope}" ] && echo true)"
+SIM=$(t compare_models '{"a":"examples/forest_fox.bbmodel","b":"output/forge/fox_roundtrip.bbmodel"}' | jq -r .result.similarity)
+check "compare roundtrip >=0.999 (${SIM})" "$(python3 -c "import sys; print('true' if float('${SIM:-0}')>=0.999 else 'false')")"
+check "compare verdict ready"    "$(t compare_models '{"a":"examples/forest_fox.bbmodel","b":"output/forge/fox_roundtrip.bbmodel"}' | jq -r '.result.verdict' | grep -Ec 'identical|ready')"
+check "validate imported fox"    "$(t validate_model '{}' | jq -r .result.valid)"
+check "import_geo bones"         "$(t import_geo "{\"path\":\"$GEO\"}" | jq -r '.result.model.bones')"
+
+# --- fs / shell / skills -------------------------------------------------
+check "fs_write"                 "$(t fs_write '{"path":"output/forge/e2e_note.txt","content":"hello forge"}' | jq -r .ok)"
+expect_eq "fs_read roundtrip"    "$(t fs_read '{"path":"output/forge/e2e_note.txt"}' | jq -r '.result.content')" "hello forge"
+check "fs_list output/forge"     "$(t fs_list '{"path":"output/forge"}' | jq -r 'select(.result.count>0) | .ok')"
+check "fs_search finds forge"    "$(t fs_search '{"query":"bedrock-forge","path":"forge","glob":"*.md"}' | jq -r 'select(.result.matches>0) | .ok')"
+check "shell_exec echo"          "$(t shell_exec '{"cmd":"echo shell-ok"}' | jq -r '.result.stdout' | grep -c shell-ok)"
+expect_eq "shell_exec exit 3"    "$(t shell_exec '{"cmd":"exit 3"}' | jq -r .result.exit_code)" "3"
+check "shell timeout enforced"   "$(t shell_exec '{"cmd":"sleep 5","timeout_ms":300}' | jq -r '.error' | grep -c timed)"
+check "help workflow"            "$(t help '{"topic":"workflow"}' | jq -r '.result.text' | grep -c 'STUDY')"
+check "skills_list >= 4"         "$(t skills_list '{}' | jq -r 'select(.result.count>=4) | .ok')"
+check "skill_get sandbox"        "$(t skill_get '{"name":"sandbox-and-safety"}' | jq -r '.result.text' | grep -c 'Path sandbox')"
+check "status tool"              "$(t status '{}' | jq -r .result.ok)"
+
+# --- sandbox escapes must be refused -------------------------------------
+refused "jail: /etc/passwd"     "$(t fs_read '{"path":"/etc/passwd"}' | jq -r .ok)"
+refused "jail: ../ escape"      "$(t fs_read '{"path":"../outside.txt"}' | jq -r .ok)"
+refused "jail: write outside"   "$(t fs_write '{"path":"/tmp/forge-pwned","content":"x"}' | jq -r .ok)"
+refused "jail: shell cwd"       "$(t shell_exec '{"cmd":"pwd","cwd":".."}' | jq -r .ok)"
+
+# --- bridge: 75-tool Blockbench engine ----------------------------------
+expect_eq "bb_tools count==75"  "$(t bb_tools '{}' | jq -r '.result.engine.count')" "75"
+check "bb_call get_status"       "$(t bb_call '{"tool":"get_status","args":"{}"}' | jq -r '.ok')"
+check "bb_call create_project"   "$(t bb_call '{"tool":"create_project","args":"{\"name\":\"bridge_probe\",\"format\":\"bedrock\"}"}' | jq -r '.ok')"
+check "disabled bridge refused"  "$(t bridge_call '{"bridge":"rea","args":[]}' | jq -r '.error' | grep -c 'disabled')"
+
+# --- MCP transport -------------------------------------------------------
+MCP() { curl -s -X POST "$BASE/mcp" -H 'content-type: application/json' -d "$1"; }
+expect_eq "mcp initialize"       "$(MCP '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' | jq -r .result.serverInfo.name)" "bedrock-forge"
+check "mcp tools/list >= 35"     "$(MCP '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | jq -r '.result.tools | length')"
+MCP_CALL=$(MCP '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"model_info","arguments":{}}}')
+expect_eq "mcp tools/call ok"    "$(echo "$MCP_CALL" | jq -r '.result.isError')" "false"
+check "mcp tools/call content"   "$(echo "$MCP_CALL" | jq -r '.result.content[0].text' | grep -c 'model_name')"
+expect_eq "mcp unknown method"   "$(MCP '{"jsonrpc":"2.0","id":4,"method":"nope/x"}' | jq -r '.error.code')" "-32601"
+expect_eq "mcp notification 202" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/mcp" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}')" "202"
+
+# --- CLI surface ---------------------------------------------------------
+check "cli tools catalog"        "$("$BIN" tools | jq -r '.count')"
+check "cli call bone_list"       "$("$BIN" call bone_list '{}' | jq -r '.count')"
+
+# --- summary -------------------------------------------------------------
+echo
+echo "== summary: ${PASS} passed, ${FAIL} failed =="
+if [ "$FAIL" -gt 0 ]; then
+  printf '  failed: %s\n' "${FAILED[@]}"
+  echo "-- server log tail --"
+  tail -40 "$LOG"
+  exit 1
+fi
+echo "ALL GREEN"
+exit 0

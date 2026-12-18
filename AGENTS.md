@@ -7,6 +7,7 @@ Drop this file (or reference [`llms.txt`](llms.txt) / [`AI_QUICKSTART.md`](AI_QU
 - **Stdio MCP (`bundles/mcp-server.js`):** Exposes all **75 tools** over stdio (set `BB_PURE_HEADLESS=1` in headless environments without a GUI).
 - **Streamable HTTP MCP (`bundles/mcp-http-server.js`):** Serves `http://127.0.0.1:8080/mcp` alongside the Frozen Blockbench `5.2.2` Web Studio at `http://127.0.0.1:8080/` (set `MCP_AUTH_TOKEN` whenever binding `HOST` to a non-loopback interface).
 - **Rust Model Doctor (`bbtool/`):** Zero-dependency Rust CLI (`validate`, `geo`, `pack`, `check`) with `--json` output for fast deterministic OBB checks and `.mcaddon` packaging.
+- **`bedrock-forge` (`forge/`):** Pure-Rust headless HTTP service on `127.0.0.1:8000` with the same modeling pipeline as MCP (`POST /mcp`), REST (`POST /api/tools/<name>`), CLI (`forge call <tool> '<json>'` / `forge mcp`), agent skills (`GET /skills`), a `/llms.txt` playbook and a path/shell jail. Start with `GET /api/tools`, then `model_create`/`import_bbmodel` → `validate_model` → `export_bedrock` → `pack_mcaddon`. Customization lives in `forge.config.json` (CDI: enable/disable tools, bridges, roots, limits).
 
 ## 2. Coordinate & Rigging Conventions (Minecraft / Bedrock)
 - **Units:** `1` unit = `1/16` block (`16×16×16` = 1 full block). Ground plane is `Y = 0`, `+Y` is up.

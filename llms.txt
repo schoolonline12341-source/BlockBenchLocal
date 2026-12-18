@@ -22,12 +22,13 @@ node scripts/call-tool.mjs project_file '{"action":"export","format":"bedrock_ge
 node scripts/call-tool.mjs project_file '{"action":"export_animations","path":"output/crystal_fox.animation.json"}'
 ```
 
-## Four Operating Modes
+## Five Operating Modes
 
 1. **Zero-GUI CLI (`scripts/call-tool.mjs`)**: Runs MCP tools directly in a terminal. Relays to a live Blockbench Studio/Desktop window if connected on `127.0.0.1:8188`, or runs in the built-in Pure-Node Headless Engine (`server/src/headless-engine.ts`) persisting state in `output/.headless-session.json`.
 2. **Stdio MCP Server (`bundles/mcp-server.js`)**: Standard MCP server for Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, and OpenAI/Anthropic SDKs. Set `BB_PURE_HEADLESS=1` when running in headless cloud/CI containers without a browser.
 3. **Self-Hosted Frozen Blockbench `5.2.2` Studio + Streamable HTTP MCP (`bundles/mcp-http-server.js`)**: Binds to `127.0.0.1:8080` by default (`/` WebGL Studio, `/mcp` Streamable HTTP MCP, `/viewer` 3D Viewer, `/dashboard` Config Hub). Refuses non-loopback binds unless `MCP_AUTH_TOKEN` is set.
 4. **Rust Model Doctor (`bbtool/`)**: Zero-dependency safe Rust crate (`validate`, `geo`, `pack`, `check`) for 15-axis 3D OBB SAT overlap validation, deterministic `.bbmodel` -> `.geo.json`/`.animation.json`/`.png` compilation, `.mcaddon` packaging, and cross-pack integrity verification.
+5. **`bedrock-forge` (`forge/`)**: Pure-Rust (zero external crates) headless sandboxed service on `127.0.0.1:8000` that re-creates the Blockbench Bedrock-entity pipeline behind a CDI tool registry — MCP (`POST /mcp`), REST (`POST /api/tools/<name>`), CLI (`forge call ...`), agent skills (`GET /skills`), `/llms.txt` playbook, path/shell jail, SVG preview, `.bbmodel`/`.geo.json`/`.mcaddon` export, `compare_models` study→check loop, and bridges to the75-tool engine (`bb_call`) plus optional `rea`/`craft-anything` CLIs. Full guide: `GET /llms.txt` on the server or [`forge/README.md`](forge/README.md); verify with `bash scripts/test_forge.sh`.
 
 ## Key Documentation & Entrypoints
 

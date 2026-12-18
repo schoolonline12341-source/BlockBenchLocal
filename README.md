@@ -7,6 +7,7 @@ It combines:
 2. **Frozen Self-Hosted Blockbench `5.2.2` Web Studio (`webapp/`)** — Official Blockbench `v5.2.2` bundled directly inside this repository with `blockbench_mcp` pre-installed, auto-connected over WebSocket, and wired to an authenticated, path-sandboxed workspace disk bridge (`output/`). Runs in any browser on Windows, macOS, or Linux with **zero Blockbench installation and zero auto-update drift**.
 3. **Zero-Dependency Rust `bbtool` ("Model Doctor" — [`bbtool/`](bbtool/))** — Pure safe Rust (`#![forbid(unsafe_code)]`, zero external crates, `--offline` buildable) CLI providing 15-axis 3D OBB SAT overlap validation (`bbtool validate`), deterministic `.bbmodel` → Bedrock `1.12.0` `.geo.json` + `1.8.0` `.animation.json` + `.png` compilation (`bbtool geo`), RFC-4122 `.mcaddon` packaging (`bbtool pack`), and cross-pack archive integrity verification (`bbtool check`).
 4. **Declarative Python `mobkit/` & Offline 3D Viewer (`viewer/`)** — Zero-pip-dependency Mob Builder, Bedrock schema validator, `.mcaddon` packager/checker, CDP automation (`cdp/`), and standalone Three.js **3D Mob Viewer (`docs/mob_viewer.html`)**.
+5. **Pure-Rust `bedrock-forge` AI Sandbox (`forge/`)** — Zero-external-crate, headless HTTP+MCP+REST+CLI service on **`127.0.0.1:8000`** that re-creates the Blockbench Bedrock-entity pipeline (bones/cubes/box-UV/textures/animations → validate → `.bbmodel`/`.geo.json`/`.mcaddon`) behind a **CDI (Container Dependency Injection)** tool registry with41 sandboxed tools, JSON Schemas, agent skills, `/llms.txt`, a zero-JS-dependency dashboard, and bridges to the75-tool engine, [rea](https://github.com/morluto/rea) and [craft-anything](https://github.com/storytold/craft-anything). See [`forge/README.md`](forge/README.md).
 
 ---
 
@@ -75,6 +76,20 @@ Or use the ready-made templates in [`sdk/`](sdk/):
 }
 ```
 
+### D. `bedrock-forge` — Pure-Rust Headless AI Sandbox (`127.0.0.1:8000`)
+```bash
+cargo build --manifest-path forge/Cargo.toml --release --offline
+./forge/target/release/forge serve           # dashboard + MCP + REST on http://127.0.0.1:8000/
+
+# Same tools from the CLI:
+./forge/target/release/forge call import_bbmodel '{"path":"examples/forest_fox.bbmodel"}'
+./forge/target/release/forge call validate_model '{}'
+./forge/target/release/forge call pack_mcaddon '{"namespace":"custom"}'
+
+# Prove everything end-to-end (68 assertions: modeling → export → jail → MCP):
+bash scripts/test_forge.sh
+```
+
 ---
 
 ## Why This Stays Working Forever (4-Layer Independence Design)
@@ -125,7 +140,8 @@ python3 viewer/build_viewer.py --mobs-dir output/mobs --out docs/mob_viewer.html
 
 - [`AI_QUICKSTART.md`](AI_QUICKSTART.md), [`llms.txt`](llms.txt), [`AGENTS.md`](AGENTS.md), [`Share_QUICKSTART.md`](Share_QUICKSTART.md) — AI agent onboarding, CLI workflows, and modeling conventions
 - [`bundles/`](bundles/) — Pre-built standalone production bundles (`blockbench_mcp.js`, `mcp-server.js`, `mcp-http-server.js`) + [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt)
-- [`bbtool/`](bbtool/) — Zero-dependency pure-Rust headless model doctor (`validate`, `geo`, `pack`, `check`)
+- [`bbtool/`](bbtool/) — Zero-dependency pure-Rust headless model doctor (`validate`, `geo`, `pack`, `check`) — also consumed as a library by `forge/`
+- [`forge/`](forge/) — **bedrock-forge**: pure-Rust headless sandboxed AI service (`127.0.0.1:8000`) with MCP/REST/CLI transports, CDI tool registry, path/shell jails, agent skills and SVG preview ([`forge/README.md`](forge/README.md)) + [`forge.config.json`](forge.config.json) + [`scripts/test_forge.sh`](scripts/test_forge.sh)
 - [`plugin/`](plugin/) — 75-tool Blockbench plugin TypeScript source + [`plugin/src/compat.ts`](plugin/src/compat.ts) cross-version API & Web-Studio shim
 - [`server/`](server/) — Stdio MCP server (`index.ts`), hub/relay WebSocket bridge (`bridge.ts`), Pure-Node Headless Engine (`headless-engine.ts`), and loopback-hardened Studio + Streamable HTTP server (`http-studio.ts`)
 - [`webapp/`](webapp/) — Frozen official Blockbench `v5.2.2` web application + [`webapp/studio-boot.js`](webapp/studio-boot.js) auto-loader
@@ -146,6 +162,12 @@ python3 viewer/build_viewer.py --mobs-dir output/mobs --out docs/mob_viewer.html
 npm run typecheck   # Strict TypeScript verification (strict: true, noImplicitAny: true)
 npm run build       # Rebuilds all standalone bundles in bundles/
 npm test            # Runs all automated Node, security, headless, link/license, and Python suites
+
+# Rust suites (require a Rust toolchain; zero crates.io dependencies)
+cargo test --manifest-path bbtool/Cargo.toml --offline   # Model Doctor unit tests
+cargo test --manifest-path forge/Cargo.toml --offline    # bedrock-forge unit tests (34)
+bash scripts/verify_bbtool_e2e.sh                        # bbtool end-to-end pipeline
+bash scripts/test_forge.sh                               # bedrock-forge end-to-end (68 asserts)
 ```
 
 ## License

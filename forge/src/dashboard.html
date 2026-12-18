@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>bedrock-forge — headless Bedrock entity sandbox</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --edge:#30363d; --ink:#e6edf3; --dim:#8b949e;
+          --acc:#58a6ff; --ok:#3fb950; --warn:#d29922; --bad:#f85149; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  header { padding:18px 24px; border-bottom:1px solid var(--edge); background:linear-gradient(180deg,#131a24,#0d1117);
+           display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:20px; letter-spacing:.4px; }
+  header h1 span { color:var(--acc); }
+  .pill { font-size:12px; padding:2px 9px; border:1px solid var(--edge); border-radius:999px; color:var(--dim); }
+  .pill b { color:var(--ok); font-weight:600; }
+  main { display:grid; grid-template-columns: 340px 1fr; gap:18px; padding:18px 24px; max-width:1280px; margin:0 auto; }
+  @media (max-width:900px){ main{grid-template-columns:1fr;} }
+  .panel { background:var(--panel); border:1px solid var(--edge); border-radius:10px; padding:14px 16px; margin-bottom:18px; }
+  .panel h2 { margin:0 0 10px; font-size:13px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); }
+  #tools { max-height:52vh; overflow:auto; }
+  .tool { padding:7px 9px; border-radius:7px; cursor:pointer; border:1px solid transparent; }
+  .tool:hover { background:#1f2630; border-color:var(--edge); }
+  .tool b { color:var(--acc); font-family:var(--mono); font-size:13px; }
+  .tool i { display:block; color:var(--dim); font-style:normal; font-size:12px; }
+  textarea, input, select { width:100%; background:#0a0e14; color:var(--ink); border:1px solid var(--edge);
+    border-radius:7px; padding:9px 10px; font-family:var(--mono); font-size:13px; }
+  textarea { min-height:130px; resize:vertical; }
+  button { background:#238636; color:#fff; border:0; border-radius:7px; padding:9px 16px; font-weight:600; cursor:pointer; }
+  button.ghost { background:#21262d; border:1px solid var(--edge); color:var(--ink); }
+  button:hover { filter:brightness(1.1); }
+  .row { display:flex; gap:8px; margin-top:8px; align-items:center; }
+  pre { background:#0a0e14; border:1px solid var(--edge); border-radius:7px; padding:11px; overflow:auto;
+        max-height:46vh; font-size:12.5px; white-space:pre-wrap; word-break:break-word; }
+  a { color:var(--acc); text-decoration:none; }
+  .tabs { display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap; }
+  .tabs button.active { background:var(--acc); color:#04121f; }
+  .kv { color:var(--dim); font-family:var(--mono); font-size:12.5px; }
+  .kv b { color:var(--ink); font-weight:600; }
+  .err { color:var(--bad); } .okc { color:var(--ok); }
+  footer { text-align:center; color:var(--dim); padding:10px 0 26px; font-size:12.5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>⛏ bedrock-<span>forge</span></h1>
+  <span class="pill">v<b id="ver">…</b></span>
+  <span class="pill">status <b id="health">…</b></span>
+  <span class="pill">uptime <b id="up">…</b></span>
+  <span class="pill"><a href="/llms.txt">llms.txt</a></span>
+  <span class="pill"><a href="/api/tools">/api/tools</a></span>
+  <span class="pill"><a href="/mcp">/mcp</a></span>
+  <span class="pill"><a href="/skills">/skills</a></span>
+  <span class="pill"><a href="/files">/files</a></span>
+  <span class="pill"><input id="tok" type="password" placeholder="auth token (if set)"
+     style="width:150px;background:#0a0e14;color:var(--ink);border:1px solid var(--edge);border-radius:6px;padding:2px 7px;font-size:12px"
+     title="Sent as x-forge-token on POSTs and /files when the server requires one"/></span>
+</header>
+
+<main>
+  <div>
+    <div class="panel">
+      <h2>Tools <span id="tcount" class="kv"></span></h2>
+      <input id="filter" placeholder="filter tools…" oninput="renderTools()"/>
+      <div id="tools">loading…</div>
+    </div>
+    <div class="panel">
+      <h2>Session</h2>
+      <div id="session" class="kv">…</div>
+    </div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <h2>Invoke a tool</h2>
+      <div class="row">
+        <input id="toolName" placeholder="tool name (click one on the left)" style="flex:1"/>
+        <button class="ghost" onclick="loadSchema()">schema</button>
+        <button onclick="invoke()">run ▶</button>
+      </div>
+      <div style="margin-top:8px">
+        <textarea id="args" spellcheck="false">{}</textarea>
+      </div>
+      <pre id="out">// result appears here</pre>
+    </div>
+
+    <div class="panel">
+      <h2>Connect an AI client</h2>
+      <div class="tabs">
+        <button class="ghost active" onclick="tab(this,'http')">MCP · HTTP</button>
+        <button class="ghost" onclick="tab(this,'stdio')">MCP · stdio</button>
+        <button class="ghost" onclick="tab(this,'rest')">REST</button>
+        <button class="ghost" onclick="tab(this,'cli')">CLI</button>
+      </div>
+      <pre id="snip"></pre>
+    </div>
+
+    <div class="panel">
+      <h2>Workflow</h2>
+      <pre class="kv">1 STUDY   import_bbmodel / import_geo
+2 BUILD   bone_add → cube_add → cube_mirror
+          uv_pack → texture_generate → texture_paint
+          anim_create → keyframe_set
+3 CHECK   validate_model · compare_models · render_svg
+4 READY   export_bbmodel · export_bedrock · pack_mcaddon · check_pack</pre>
+    </div>
+
+    <div class="panel">
+      <h2>Artifacts</h2>
+      <div id="files" class="kv">…</div>
+    </div>
+  </div>
+</main>
+
+<footer>pure Rust · headless · sandboxed · CDI-configurable — inspired by
+  <a href="https://github.com/morluto/rea">rea</a> &amp;
+  <a href="https://github.com/storytold/craft-anything">craft-anything</a>
+</footer>
+
+<script>
+let TOOLS = [];
+const TOKKEY = 'forge_token';
+const tokEl = () => document.getElementById('tok');
+function authHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  const t = (tokEl() && tokEl().value) || localStorage.getItem(TOKKEY) || '';
+  if (t) { h['x-forge-token'] = t; localStorage.setItem(TOKKEY, t); }
+  return h;
+}
+async function jget(u) {
+  const r = await fetch(u, { headers: authHeaders() });
+  if (r.status === 401) { alert('Server requires an auth token — enter it in the header field.'); return null; }
+  return r.json();
+}
+function fileUrl(u) {
+  const t = (tokEl() && tokEl().value) || localStorage.getItem(TOKKEY) || '';
+  return t ? u + '?token=' + encodeURIComponent(t) : u;
+}
+const SNIPS = {
+  http: `{\n  "mcpServers": {\n    "forge": { "url": "${location.origin}/mcp" }\n  }\n}`,
+  stdio: `{\n  "mcpServers": {\n    "forge": {\n      "command": "/ABSOLUTE/PATH/TO/forge",\n      "args": ["mcp"]\n    }\n  }\n}`,
+  rest: `curl -s ${location.origin}/api/tools\ncurl -s -X POST ${location.origin}/api/tools/model_create \\\n  -H 'content-type: application/json' \\\n  -d '{"name":"demo_mob"}'`,
+  cli: `forge tools\nforge call model_create '{"name":"demo_mob"}'\nforge call uv_pack '{}'`
+};
+function tab(btn, key) {
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('snip').textContent = SNIPS[key];
+}
+function esc(s){ return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function renderTools() {
+  const q = document.getElementById('filter').value.toLowerCase();
+  const box = document.getElementById('tools');
+  box.innerHTML = TOOLS.filter(t => !q || t.name.includes(q) || (t.description||'').toLowerCase().includes(q))
+    .map(t => `<div class="tool" onclick="pick('${t.name}')"><b>${esc(t.name)}</b><i>${esc((t.description||'').slice(0,110))}…</i></div>`)
+    .join('') || '<span class="kv">no matches</span>';
+}
+function pick(name) {
+  document.getElementById('toolName').value = name;
+  loadSchema();
+}
+async function loadSchema() {
+  const name = document.getElementById('toolName').value.trim();
+  const t = TOOLS.find(x => x.name === name);
+  if (t) document.getElementById('args').value = JSON.stringify(exampleFrom(t.inputSchema), null, 2);
+}
+function exampleFrom(schema) {
+  const out = {};
+  const props = (schema && schema.properties) || {};
+  for (const [k, p] of Object.entries(props)) {
+    if ((schema.required||[]).includes(k)) {
+      if (p.type === 'string') out[k] = (p.enum && p.enum[0]) || '...';
+      else if (p.type === 'number' || p.type === 'integer') out[k] = 0;
+      else if (p.type === 'boolean') out[k] = true;
+      else if (p.type === 'array') out[k] = [0,0,0];
+      else out[k] = {};
+    }
+  }
+  return out;
+}
+async function invoke() {
+  const name = document.getElementById('toolName').value.trim();
+  const out = document.getElementById('out');
+  if (!name) { out.textContent = 'pick a tool first'; return; }
+  let body;
+  try { body = JSON.parse(document.getElementById('args').value || '{}'); }
+  catch (e) { out.innerHTML = `<span class="err">invalid JSON: ${esc(e.message)}</span>`; return; }
+  out.textContent = 'running ' + name + ' …';
+  try {
+    const r = await fetch('/api/tools/' + encodeURIComponent(name), {
+      method:'POST', headers:authHeaders({'content-type':'application/json'}), body: JSON.stringify(body)
+    });
+    const j = await r.json();
+    out.textContent = JSON.stringify(j, null, 2);
+  } catch (e) { out.innerHTML = `<span class="err">${esc(e)}</span>`; }
+}
+async function refresh() {
+  try {
+    const h = await (await fetch('/health')).json();
+    document.getElementById('ver').textContent = h.version;
+    document.getElementById('health').textContent = h.status;
+    document.getElementById('up').textContent = h.uptime_secs + 's';
+  } catch(e) { document.getElementById('health').textContent = 'down'; }
+  try {
+    const s = await jget('/status'); if (!s) return;
+    const ses = s.session || {};
+    document.getElementById('session').innerHTML =
+      `model: <b>${esc(ses.model_name || '—')}</b><br>` +
+      `bones: <b>${ses.bones ?? 0}</b> · cubes: <b>${ses.elements ?? 0}</b> · ` +
+      `anims: <b>${ses.animations ?? 0}</b><br>` +
+      `texture: <b>${ses.texture_width ?? '?'}×${ses.texture_height ?? '?'}</b><br>` +
+      `origin: <b>${esc(ses.origin || 'new session')}</b><br>` +
+      `disabled: <b>${esc((s.disabled_tools||[]).join(', ') || 'none')}</b>`;
+  } catch(e) {}
+  try {
+    const t = await jget('/api/tools'); if (!t) return;
+    TOOLS = t.tools || [];
+    document.getElementById('tcount').textContent = '(' + TOOLS.length + ')';
+    renderTools();
+  } catch(e) {}
+  try {
+    const f = await jget('/files');
+    if (f) {
+      const files = (f.files||[]).filter(x => !x.dir);
+      document.getElementById('files').innerHTML = files.length
+        ? files.map(x => `<a href="${fileUrl(esc(x.url))}">${esc(x.name)}</a> <span>(${x.size} B)</span>`).join('<br>')
+        : '<i>nothing exported yet — run export_bedrock / pack_mcaddon</i>';
+    }
+  } catch(e) {}
+}
+document.getElementById('snip').textContent = SNIPS.http;
+tokEl().value = localStorage.getItem(TOKKEY) || '';
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

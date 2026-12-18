@@ -16,3 +16,7 @@ Thumbs.db
 .env.*
 __pycache__/
 *.pyc
+
+# bedrock-forge (headless AI sandbox) — session + exported artifacts
+output/.forge-session.json
+output/forge/
