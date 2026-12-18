@@ -168,7 +168,7 @@ forge/
   src/pngx.rs        pure-Rust PNG encode/decode (stored-deflate zlib)
   src/sha256.rs      evidence hashing
   src/render.rs      headless SVG renderer (iso/front/side/top)
-  src/tools/*        the 41 tool handlers + JSON Schemas
+  src/tools/*        the 40 tool handlers + JSON Schemas
   src/dashboard.html zero-dependency dashboard (include_str!)
   skills/*.md        agent skills served at /skills
 ```
