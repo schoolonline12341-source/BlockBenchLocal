@@ -230,6 +230,8 @@ async function refresh() {
   } catch(e) {}
 }
 document.getElementById('snip').textContent = SNIPS.http;
+const q = new URLSearchParams(location.search);
+if (q.get('token')) localStorage.setItem(TOKKEY, q.get('token'));
 tokEl().value = localStorage.getItem(TOKKEY) || '';
 refresh();
 setInterval(refresh, 5000);
