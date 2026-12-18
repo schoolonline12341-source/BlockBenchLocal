@@ -74,6 +74,13 @@ impl Json {
         out
     }
 
+    /// Compact (non-pretty) JSON serialization.
+    pub fn stringify(&self) -> String {
+        let mut out = String::new();
+        self.write_compact(&mut out);
+        out
+    }
+
     fn write_compact(&self, out: &mut String) {
         match self {
             Json::Null => out.push_str("null"),

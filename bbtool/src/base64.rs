@@ -1,3 +1,27 @@
+pub fn encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 pub fn decode(input: &str) -> Result<Vec<u8>, String> {
     let mut clean = Vec::with_capacity(input.len());
     for b in input.bytes() {
@@ -50,5 +74,16 @@ mod tests {
     fn decodes_standard_base64() {
         assert_eq!(decode("SGVsbG8=").unwrap(), b"Hello");
         assert_eq!(decode("YWJj").unwrap(), b"abc");
+    }
+
+    #[test]
+    fn encodes_standard_base64() {
+        assert_eq!(encode(b"Hello"), "SGVsbG8=");
+        assert_eq!(encode(b"abc"), "YWJj");
+        assert_eq!(encode(b"ab"), "YWI=");
+        assert_eq!(encode(b"a"), "YQ==");
+        assert_eq!(encode(b""), "");
+        let data: Vec<u8> = (0..=255u8).collect();
+        assert_eq!(decode(&encode(&data)).unwrap(), data);
     }
 }

@@ -18,6 +18,7 @@ pub struct BbBone {
 
 #[derive(Clone, Debug)]
 pub struct BbElement {
+    pub uuid: String,
     pub kind: String, // "cube" | "mesh" | "locator"
     pub name: String,
     pub parent_bone: Option<String>,
@@ -203,6 +204,7 @@ impl BbModel {
 
                 let parent_bone = elem_parent_by_uuid.get(&uuid).cloned();
                 elements.push(BbElement {
+                    uuid,
                     kind,
                     name: el_name,
                     parent_bone,

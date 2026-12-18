@@ -6,6 +6,10 @@ rust-version = "1.75"
 description = "Zero-dependency headless Blockbench & Minecraft Bedrock model doctor (validate, geo, pack, check)"
 license = "GPL-3.0-or-later"
 
+[lib]
+name = "bbtool"
+path = "src/lib.rs"
+
 [[bin]]
 name = "bbtool"
 path = "src/main.rs"

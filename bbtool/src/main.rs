@@ -1,22 +1,16 @@
 #![forbid(unsafe_code)]
 
-mod base64;
-mod bbmodel;
-mod check;
-mod geo;
-mod json;
-mod pack;
-mod validate;
-mod zip_archive;
-
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bbmodel::BbModel;
-use json::Json;
-use pack::PackOptions;
+use bbtool::bbmodel::{self, BbModel};
+use bbtool::check;
+use bbtool::geo;
+use bbtool::json::Json;
+use bbtool::pack::{self, PackOptions};
+use bbtool::validate;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -363,6 +357,7 @@ fn positional_args(args: &[String], flags_with_values: &[&str]) -> Vec<PathBuf> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bbtool::json;
 
     #[test]
     fn end_to_end_bbmodel_validate_geo_pack_and_check() {
