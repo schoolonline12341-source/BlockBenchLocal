@@ -20,3 +20,5 @@ __pycache__/
 # bedrock-forge (headless AI sandbox) — session + exported artifacts
 output/.forge-session.json
 output/forge/
+output/.forge-audit.jsonl
+forge/output/

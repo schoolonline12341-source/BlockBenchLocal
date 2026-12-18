@@ -125,6 +125,21 @@ fn scrubbed_env(cmd: &mut Command, cwd: &Path) {
 }
 
 /// Run `shell_cmd` through `/bin/sh -c` inside the jail.
+/// Kill the child and its whole process group (best effort), then reap it.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 pub fn exec(
     cfg: &Config,
     shell: &ShellCfg,
@@ -165,6 +180,15 @@ pub fn exec(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Own process group: on timeout we can kill the WHOLE tree. Without this,
+    // a shell that forks (e.g. `sleep 60 & wait`) leaves an orphan holding
+    // the output pipes and the drain threads join() forever — the server
+    // would never answer. Regression: exec_timeout_kills_process_group.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     scrubbed_env(&mut cmd, &cwd);
 
     let mut child = cmd
@@ -232,8 +256,7 @@ pub fn exec(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     killed = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_tree(&mut child);
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(15));
@@ -320,5 +343,25 @@ mod tests {
         shell.deny = vec!["danger".into()];
         let err = exec(&cfg, &shell, "echo danger", None, None).unwrap_err();
         assert!(err.contains("deny pattern"));
+    }
+
+    #[test]
+    fn exec_timeout_kills_process_group() {
+        // A shell that forks a background grandchild must still be killable
+        // at the deadline: the whole group dies, the drains see EOF, and the
+        // call returns "timed out" instead of hanging the server.
+        let cfg = test_config();
+        let shell = ShellCfg {
+            timeout_ms: 300,
+            ..ShellCfg::default()
+        };
+        let t0 = std::time::Instant::now();
+        let err = exec(&cfg, &shell, "sleep 30 & wait", None, None).unwrap_err();
+        assert!(err.contains("timed out"), "got: {err}");
+        assert!(
+            t0.elapsed().as_secs() < 10,
+            "must not hang on orphaned grandchildren (took {:?})",
+            t0.elapsed()
+        );
     }
 }

@@ -344,6 +344,7 @@ fn handle_connection(
                     "tools",
                     container.to_list_json(ctx).get("count").cloned().unwrap_or(Json::Number(0.0)),
                 );
+                o.insert("audit", crate::audit::summary(&cfg_snapshot.audit_path()));
                 o.insert(
                     "disabled_tools",
                     Json::Array(

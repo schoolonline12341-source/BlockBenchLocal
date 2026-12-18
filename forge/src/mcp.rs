@@ -154,7 +154,6 @@ pub fn run_stdio(container: &Container, ctx: &Ctx) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
     use crate::tools;
 
     fn fixture() -> (Container, Ctx) {

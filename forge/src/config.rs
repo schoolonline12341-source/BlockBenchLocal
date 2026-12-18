@@ -17,13 +17,28 @@ pub struct ShellCfg {
     pub deny: Vec<String>,
 }
 
+/// CAI-style dangerous-command guardrails shipped as defaults. Patterns are
+/// matched as substrings against the full command; keep them precise so
+/// legitimate workspace commands never trip them. Override via
+/// `shell.deny` in `forge.config.json`.
+pub const DEFAULT_SHELL_DENY: &[&str] = &[
+    "mkfs",
+    "/dev/sda",
+    "/dev/nvme",
+    "of=/dev/",
+    "chmod -R 777 /",
+    ":(){:|:&};:",
+    "> /etc/passwd",
+    "> /etc/shadow",
+];
+
 impl Default for ShellCfg {
     fn default() -> Self {
         Self {
             enabled: true,
             timeout_ms: 15_000,
             max_output_bytes: 65_536,
-            deny: Vec::new(),
+            deny: DEFAULT_SHELL_DENY.iter().map(|s| (*s).to_string()).collect(),
         }
     }
 }
@@ -63,6 +78,12 @@ pub struct Config {
 impl Config {
     pub fn is_loopback_host(host: &str) -> bool {
         matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+    }
+
+    /// Append-only audit ledger, sibling of the session file (CAI-style
+    /// tool-call tracing; see `crate::audit`).
+    pub fn audit_path(&self) -> std::path::PathBuf {
+        crate::audit::path_next_to(&self.session_path)
     }
 
     pub fn loopback(&self) -> bool {

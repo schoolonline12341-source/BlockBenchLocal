@@ -21,7 +21,14 @@ Design influences (patterns only, no code copied):
 [morluto/rea](https://github.com/morluto/rea) — MCP + agent skills +
 evidence-based answers ·
 [storytold/craft-anything](https://github.com/storytold/craft-anything) —
-pure-Rust *study → build → check → ready* loop, one engine behind CLI+MCP.
+pure-Rust *study → build → check → ready* loop, one engine behind CLI+MCP ·
+[obra/superpowers](https://github.com/obra/superpowers) — mandatory skill
+workflows: brainstorm → plan → RED/GREEN → systematic debugging →
+verification-before-completion ·
+[karpathy/autoresearch](https://github.com/karpathy/autoresearch) — one
+metric, fixed timebox, append-only experiment ledger with keep-or-discard ·
+[CAI](https://aliasrobotics.github.io/cai/) — guardrails + tool-call tracing
+(audit) at a single choke point.
 
 ---
 
@@ -34,7 +41,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 # serve on http://127.0.0.1:8000/ (dashboard + MCP + REST)
 ./forge/target/release/forge serve
 
-# one-shot CLI (same 40 tools as HTTP/MCP)
+# one-shot CLI (same 44 tools as HTTP/MCP)
 ./forge/target/release/forge tools
 ./forge/target/release/forge call model_create '{"name":"frost_wolf"}'
 ./forge/target/release/forge call bone_add    '{"name":"body","origin":[0,8,0]}'
@@ -48,7 +55,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 
 End-to-end proof (boots a server and exercises **every** tool family):
 ```bash
-bash scripts/test_forge.sh        # 68 assertions, expects ALL GREEN
+bash scripts/test_forge.sh        # 76 assertions, expects ALL GREEN
 ```
 
 ## Server surface (default `127.0.0.1:8000`)
@@ -70,7 +77,7 @@ Auth: set `auth_token` (config) or `FORGE_AUTH_TOKEN` — then every `POST` and
 `/files` requires `x-forge-token: <token>` (or `?token=`). The dashboard has a
 token field that persists to `localStorage`.
 
-## Tool catalog (40 tools)
+## Tool catalog (44 tools)
 
 **Modeling** — `model_create` `model_info` `bone_add` `bone_remove`
 `bone_list` `cube_add` `cube_update` `cube_remove` `cube_list` `cube_mirror`
@@ -81,8 +88,10 @@ token field that persists to `localStorage`.
 **Pipeline** — `validate_model` `import_bbmodel` `import_geo`
 `import_animation` `export_bbmodel` `export_bedrock` `pack_mcaddon`
 `check_pack` `compare_models`
-**Agent utilities** — `status` `help` `fs_read` `fs_write` `fs_list`
-`fs_search` `shell_exec` `skills_list` `skill_get`
+**Research** — `model_score` (single 0..1 quality metric) `research_append`
+(keep/discard ledger) `research_report` (delta summary)
+**Agent utilities** — `status` `help` `audit_tail` `fs_read` `fs_write`
+`fs_list` `fs_search` `shell_exec` `skills_list` `skill_get`
 **Bridges** — `bb_tools` `bb_call` (the repo's 75-tool Blockbench MCP engine)
 `bridge_call` (any configured external CLI, e.g. rea / craft-anything)
 
@@ -146,7 +155,12 @@ config edit, not a code change.
   `..` refused, canonical result must sit under `allowed_roots`.
 - **Shell jail** — `/bin/sh -c`, cwd jailed, env scrubbed (`PATH HOME LANG
   TERM`), no stdin, hard kill at `timeout_ms`, output capped and drained
-  (never wedges the child), optional `deny` substrings.
+  (never wedges the child), deny-substrings with a conservative **default
+  guardrail set** (raw-disk/mkfs/fork-bomb/passwd redirections) overridable
+  via `shell.deny`.
+- **Audit trail** — every invocation (incl. refusals) is traced at the CDI
+  choke point to `output/.forge-audit.jsonl` + `audit_tail`; arguments are
+  never logged (metadata only).
 - **Bind policy** — loopback default; non-loopback requires
   `allow_non_loopback`, and *without* a token `shell_exec` is force-disabled.
 - **Honest limits** — this is workspace discipline, not an OS container; the
@@ -168,7 +182,8 @@ forge/
   src/pngx.rs        pure-Rust PNG encode/decode (stored-deflate zlib)
   src/sha256.rs      evidence hashing
   src/render.rs      headless SVG renderer (iso/front/side/top)
-  src/tools/*        the 40 tool handlers + JSON Schemas
+  src/audit.rs       CAI-style tool-call tracing (JSONL + ring)
+  src/tools/*        the 44 tool handlers + JSON Schemas
   src/dashboard.html zero-dependency dashboard (include_str!)
   skills/*.md        agent skills served at /skills
 ```
@@ -181,10 +196,10 @@ integrity checker, CRC32 + zlib inflate.
 
 | Layer | Command |
 | --- | --- |
-| Unit (24 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
+| Unit (32 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
 | bbtool regression | `cargo test --manifest-path bbtool/Cargo.toml --offline` |
 | bbtool e2e | `bash scripts/verify_bbtool_e2e.sh` |
-| forge e2e (68 asserts) | `bash scripts/test_forge.sh` |
+| forge e2e (76 asserts) | `bash scripts/test_forge.sh` |
 
 ## License
 

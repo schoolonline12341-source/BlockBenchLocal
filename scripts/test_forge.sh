@@ -37,7 +37,7 @@ expect_eq() {
   if [ "${2:-}" = "$3" ]; then ok "$1"; else bad "$1 (got '${2:-<empty>}', want '$3')"; fi
 }
 
-t() { curl -s -X POST "$BASE/api/tools/$1" -H 'content-type: application/json' -d "$2"; }
+t() { curl -s --max-time 60 -X POST "$BASE/api/tools/$1" -H 'content-type: application/json' -d "$2"; }
 
 echo "== bedrock-forge e2e (port ${PORT}) =="
 
@@ -63,7 +63,7 @@ check "dashboard serves"         "$(curl -s "$BASE/" | grep -c 'bedrock-')"
 expect_eq "health endpoint"      "$(curl -s "$BASE/health" | jq -r .status)" "ok"
 check "llms.txt playbook"        "$(curl -s "$BASE/llms.txt" | grep -c 'Canonical workflow')"
 SKILLS_N=$(curl -s "$BASE/skills" | jq '.skills | length')
-check "skills list >= 4 (${SKILLS_N})" "$([ "${SKILLS_N:-0}" -ge 4 ] && echo true)"
+check "skills list >= 7 (${SKILLS_N})" "$([ "${SKILLS_N:-0}" -ge 7 ] && echo true)"
 check "skill document"           "$(curl -s "$BASE/skills/bedrock-entity-authoring" | grep -c 'Box UV')"
 TOOLS_N=$(curl -s "$BASE/api/tools" | jq '.count')
 check "tool catalog >= 35 (${TOOLS_N})" "$([ "${TOOLS_N:-0}" -ge 35 ] && echo true)"
@@ -89,6 +89,8 @@ check "keyframe_set t0"          "$(t keyframe_set '{"animation":"idle","bone":"
 check "keyframe_set t1"          "$(t keyframe_set '{"animation":"idle","bone":"head","channel":"rotation","time":1,"value":[0,15,0]}' | jq -r .ok)"
 check "anim_list clips==1"       "$(t anim_list '{}' | jq -r 'select(.result.count==1) | .ok')"
 check "validate_model valid"     "$(t validate_model '{}' | jq -r '.result.valid')"
+SCORE=$(t model_score '{}' | jq -r '.result.score // 0')
+check "model_score >= 0.7 (${SCORE})" "$(python3 -c "import sys; print('true' if float('${SCORE:-0}')>=0.7 else 'false')")"
 check "render_svg iso"           "$(t render_svg '{"view":"iso"}' | jq -r '.result.svg' | grep -c '<svg')"
 expect_eq "model_info grounded"  "$(t model_info '{}' | jq -r .result.grounded_at_y0)" "true"
 
@@ -112,6 +114,8 @@ SIM=$(t compare_models '{"a":"examples/forest_fox.bbmodel","b":"output/forge/fox
 check "compare roundtrip >=0.999 (${SIM})" "$(python3 -c "import sys; print('true' if float('${SIM:-0}')>=0.999 else 'false')")"
 check "compare verdict ready"    "$(t compare_models '{"a":"examples/forest_fox.bbmodel","b":"output/forge/fox_roundtrip.bbmodel"}' | jq -r '.result.verdict' | grep -Ec 'identical|ready')"
 check "validate imported fox"    "$(t validate_model '{}' | jq -r .result.valid)"
+check "research_append kept"     "$(t research_append '{"hypothesis":"baseline build scores high","action":"full build ladder","before":0.5,"after":0.9,"verdict":"kept","notes":"e2e"}' | jq -r '.result.appended')"
+check "research_report >= 1"     "$(t research_report '{}' | jq -r '.result.experiments')"
 check "import_geo bones"         "$(t import_geo "{\"path\":\"$GEO\"}" | jq -r '.result.model.bones')"
 
 # --- fs / shell / skills -------------------------------------------------
@@ -122,10 +126,15 @@ check "fs_search finds forge"    "$(t fs_search '{"query":"bedrock-forge","path"
 check "shell_exec echo"          "$(t shell_exec '{"cmd":"echo shell-ok"}' | jq -r '.result.stdout' | grep -c shell-ok)"
 expect_eq "shell_exec exit 3"    "$(t shell_exec '{"cmd":"exit 3"}' | jq -r .result.exit_code)" "3"
 check "shell timeout enforced"   "$(t shell_exec '{"cmd":"sleep 5","timeout_ms":300}' | jq -r '.error' | grep -c timed)"
+check "shell timeout kills group" "$(t shell_exec '{"cmd":"sleep 30 & wait","timeout_ms":300}' | jq -r '.error' | grep -c timed)"
+refused "default deny: mkfs"     "$(t shell_exec '{"cmd":"mkfs.ext4 /dev/zero"}' | jq -r '.ok')"
+refused "default deny: raw disk" "$(t shell_exec '{"cmd":"dd of=/dev/sda bs=1"}' | jq -r '.ok')"
 check "help workflow"            "$(t help '{"topic":"workflow"}' | jq -r '.result.text' | grep -c 'STUDY')"
 check "skills_list >= 4"         "$(t skills_list '{}' | jq -r 'select(.result.count>=4) | .ok')"
 check "skill_get sandbox"        "$(t skill_get '{"name":"sandbox-and-safety"}' | jq -r '.result.text' | grep -c 'Path sandbox')"
 check "status tool"              "$(t status '{}' | jq -r .result.ok)"
+check "audit_tail traces"        "$(t audit_tail '{"limit":10}' | jq -r '.result.summary.total')"
+check "audit on /status"         "$(curl -s $BASE/status | jq -r '.audit.total')"
 
 # --- sandbox escapes must be refused -------------------------------------
 refused "jail: /etc/passwd"     "$(t fs_read '{"path":"/etc/passwd"}' | jq -r .ok)"
@@ -140,7 +149,7 @@ check "bb_call create_project"   "$(t bb_call '{"tool":"create_project","args":"
 check "disabled bridge refused"  "$(t bridge_call '{"bridge":"rea","args":[]}' | jq -r '.error' | grep -c 'disabled')"
 
 # --- MCP transport -------------------------------------------------------
-MCP() { curl -s -X POST "$BASE/mcp" -H 'content-type: application/json' -d "$1"; }
+MCP() { curl -s --max-time 60 -X POST "$BASE/mcp" -H 'content-type: application/json' -d "$1"; }
 expect_eq "mcp initialize"       "$(MCP '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' | jq -r .result.serverInfo.name)" "bedrock-forge"
 check "mcp tools/list >= 35"     "$(MCP '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | jq -r '.result.tools | length')"
 MCP_CALL=$(MCP '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"model_info","arguments":{}}}')

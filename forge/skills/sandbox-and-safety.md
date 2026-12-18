@@ -10,11 +10,21 @@
     through the same path checker),
   - environment scrubbed to `PATH`, `HOME` (= jailed cwd), `LANG`, `TERM`,
   - no stdin,
-  - hard timeout (config `shell.timeout_ms`, default 15s; the process is
-    killed and the tool returns an error),
+  - hard timeout (config `shell.timeout_ms`, default 15s; the entire
+    process group is SIGKILLed — backgrounded grandchildren can't keep the
+    call alive — and the tool returns a `timed out` error),
   - stdout/stderr capped (default 64 KB each, output keeps draining so the
     child can never wedge),
-  - optional deny-substrings (`shell.deny` in config) checked before spawn.
+  - deny-substrings checked before spawn — a conservative default set ships
+    (`mkfs`, raw-disk targets, fork bomb, `chmod -R 777 /`, passwd/shadow
+    redirections; see `DEFAULT_SHELL_DENY`) and is overridable via
+    `shell.deny` in `forge.config.json`.
+- **Audit trail (CAI-style tracing).** Every tool invocation — including
+  refusals and disabled-tool attempts — is recorded at the single CDI choke
+  point: append-only `output/.forge-audit.jsonl` plus an in-memory ring.
+  Read it with `audit_tail` or the `audit` block of `status` / `GET /status`.
+  Tool *arguments* are never logged (they may contain tokens or file
+  content) — metadata only: timestamp, tool, ok/err, duration, error text.
 - **Bind policy.** Default bind is `127.0.0.1:8000`. Non-loopback binds
   require `allow_non_loopback` (or `FORGE_ALLOW_NON_LOOPBACK=1`) and, without
   an auth token, `shell_exec` is force-disabled.

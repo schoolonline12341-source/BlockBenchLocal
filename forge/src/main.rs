@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod audit;
 mod bbwrite;
 mod cdi;
 mod config;

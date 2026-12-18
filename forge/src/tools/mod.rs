@@ -5,6 +5,7 @@ pub mod bridge;
 pub mod io;
 pub mod meta;
 pub mod model;
+pub mod research;
 pub mod texture;
 
 use bbtool::bbmodel::BbModel;
@@ -17,6 +18,7 @@ pub fn register_all(container: &mut Container) {
     texture::register(container);
     anim::register(container);
     io::register(container);
+    research::register(container);
     meta::register(container);
     bridge::register(container);
 }

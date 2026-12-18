@@ -16,6 +16,12 @@ pub fn register(c: &mut Container) {
         status,
     ));
     c.register(tool(
+        "audit_tail",
+        "Trace of recent tool invocations (CAI-style audit): totals plus the last N entries (tool, ok, duration_ms, error). Arguments are never logged — metadata only.",
+        schema(&[("limit", p_int("Entries to return (default 20, max 256)"))], &[]),
+        audit_tail,
+    ));
+    c.register(tool(
         "help",
         "Guided help: workflow playbook, MCP/REST usage, conventions and safety rules. topic: workflow|tools|mcp|sandbox|conventions (default workflow).",
         schema(&[("topic", p_enum(&["workflow", "tools", "mcp", "sandbox", "conventions"], "Help topic"))], &[]),
@@ -134,7 +140,18 @@ fn status(ctx: &Ctx, _args: &Json) -> Result<Json, String> {
     out.insert("config", cfg.to_json());
     out.insert("session", session);
     out.insert("bridges", Json::Array(bridges));
+    out.insert("audit", crate::audit::summary(&cfg.audit_path()));
     out.insert("catalog", container_note);
+    Ok(out)
+}
+
+fn audit_tail(ctx: &Ctx, args: &Json) -> Result<Json, String> {
+    let limit = opt_f64(args, "limit").unwrap_or(20.0).clamp(1.0, 256.0) as usize;
+    let cfg = ctx.config.read().unwrap_or_else(|p| p.into_inner());
+    let mut out = Json::object();
+    out.insert("ok", Json::Bool(true));
+    out.insert("summary", crate::audit::summary(&cfg.audit_path()));
+    out.insert("entries", Json::Array(crate::audit::tail(limit)));
     Ok(out)
 }
 

@@ -51,6 +51,31 @@ pack_mcaddon    {"namespace":"custom"}
 ```
 Fetch files at `GET /files/<name>` (or `GET /files` to list).
 
+## Research loop (one metric, one ledger, keep-or-discard)
+Pattern: karpathy/autoresearch — the agent iterates, a single metric decides,
+and everything lands in a log you can read in the morning.
+
+```
+1. BEFORE   model_score {}                    # record the number
+2. HYPOTHESIS  "mirroring legs will raise score / fix z-fight"
+3. ACT      one small change (timebox ≈5 min, one or two tool calls)
+4. AFTER    model_score {}                    # same metric, same conditions
+5. LOG      research_append {"hypothesis":…, "before":…, "after":…,
+              "verdict":"kept"|"discarded", "action":…}
+6. repeat   research_report {}                # totals, avg/best delta, recent
+```
+
+Rules:
+- **One metric.** `model_score` (0..1) is the val_bpb of this repo: comparable
+  across runs because the weights are fixed (validity gate + structure +
+  ground contact + z-fight + sane bounds).
+- **Keep-or-discard honestly.** A change that doesn't raise the score (or
+  clear a specific validation error) is `discarded` — revert it. The ledger
+  is append-only; don't rewrite history.
+- **Timebox.** ~5 minutes per experiment. Wake-up reading = `research_report`.
+- **This playbook is the `program.md`.** You edit *this file* to change how
+  the research org behaves; the agent edits the *model*. Keep it lean.
+
 ## Extending your reach
 - `bb_tools` / `bb_call` → the full 75-tool Blockbench MCP engine
   (loft, extrude, meshes, armatures, IK, pixel painting, screenshots).

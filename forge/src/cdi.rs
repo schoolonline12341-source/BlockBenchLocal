@@ -88,16 +88,38 @@ impl Container {
     }
 
     pub fn invoke(&self, ctx: &Ctx, name: &str, args: &Json) -> Result<Json, String> {
-        let tool = self
-            .tools
-            .get(name)
-            .ok_or_else(|| format!("unknown tool {name:?} (GET /api/tools for the catalog)"))?;
+        let audit_path = ctx
+            .config
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .audit_path();
+        let tool = match self.tools.get(name) {
+            Some(t) => t,
+            None => {
+                let msg = format!("unknown tool {name:?} (GET /api/tools for the catalog)");
+                crate::audit::record(&audit_path, name, false, 0.0, Some(msg.as_str()));
+                return Err(msg);
+            }
+        };
         if !self.is_enabled(ctx, name) {
-            return Err(format!(
+            let msg = format!(
                 "tool {name:?} is disabled by configuration (disabled_tools)"
-            ));
+            );
+            crate::audit::record(&audit_path, name, false, 0.0, Some(msg.as_str()));
+            return Err(msg);
         }
-        (tool.handler)(ctx, args)
+        // CAI-style tracing: one choke point, metadata only (never args).
+        let started = Instant::now();
+        let res = (tool.handler)(ctx, args);
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        crate::audit::record(
+            &audit_path,
+            name,
+            res.is_ok(),
+            ms,
+            res.as_ref().err().map(|s| s.as_str()),
+        );
+        res
     }
 
     /// Catalog for humans (HTTP) and machines (MCP `tools/list`).

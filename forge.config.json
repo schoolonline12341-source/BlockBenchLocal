@@ -5,32 +5,34 @@
   "session_path": "output/.forge-session.json",
   "export_dir": "output/forge",
   "skills_dir": "forge/skills",
-  "shell": {
-    "enabled": true,
-    "timeout_ms": 15000,
-    "max_output_bytes": 65536,
-    "deny": []
-  },
   "disabled_tools": [],
   "bridges": [
     {
       "name": "bb",
       "enabled": true,
-      "command": ["node", "scripts/call-tool.mjs"],
+      "command": [
+        "node",
+        "scripts/call-tool.mjs"
+      ],
       "cwd": ".",
       "timeout_ms": 60000
     },
     {
       "name": "rea",
       "enabled": false,
-      "command": ["npx", "rea-agents"],
+      "command": [
+        "npx",
+        "rea-agents"
+      ],
       "cwd": ".",
       "timeout_ms": 60000
     },
     {
       "name": "craft",
       "enabled": false,
-      "command": ["craft-anything"],
+      "command": [
+        "craft-anything"
+      ],
       "cwd": ".",
       "timeout_ms": 60000
     }
