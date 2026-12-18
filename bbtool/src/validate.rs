@@ -37,6 +37,111 @@ pub struct ValidationReport {
     pub coplanar_zfighting: Vec<CoplanarPair>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    /// Structured findings with stable rule ids (gate input).
+    pub findings: Vec<Finding>,
+    /// True when no Error-severity finding exists under the applied policy.
+    pub ready_for_pack: bool,
+    /// Checks deliberately not performed (never silently passed).
+    pub not_checked: Vec<String>,
+    /// Echo of the PackPolicy used for this report.
+    pub policy: String,
+    /// Number of animation time-samples actually collision-checked.
+    pub pose_samples_checked: usize,
+}
+
+/// Severity of a structured finding (stable rule IDs for gates/agents).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+}
+
+impl Severity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info => "info",
+        }
+    }
+}
+
+/// One structured validation finding with a stable rule id.
+#[derive(Clone, Debug)]
+pub struct Finding {
+    pub id: String,
+    pub severity: Severity,
+    pub subject: String,
+    pub detail: String,
+}
+
+impl Finding {
+    fn new(id: &str, severity: Severity, subject: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            id: id.to_string(),
+            severity,
+            subject: subject.into(),
+            detail: detail.into(),
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        let mut o = Json::object();
+        o.insert("id", Json::String(self.id.clone()));
+        o.insert("severity", Json::String(self.severity.as_str().to_string()));
+        o.insert("subject", Json::String(self.subject.clone()));
+        o.insert("detail", Json::String(self.detail.clone()));
+        o
+    }
+}
+
+/// Ground contact policy: not every Bedrock entity sits on Y=0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroundPolicy {
+    Grounded,
+    Floating,
+}
+
+/// Explicit pack-gate policy. Defaults are the strict Bedrock profile:
+/// grounded entities, no silent OBB overlaps, rest-pose z-fighting only
+/// reported (visual, non-blocking), animation bones and UV bounds required.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackPolicy {
+    pub ground: GroundPolicy,
+    pub allow_obb_overlap: bool,
+    pub strict_zfight: bool,
+    pub require_anim_bones: bool,
+    pub require_uv_in_bounds: bool,
+    /// Sample animation poses (rotation channels) for mid-motion collisions.
+    pub sample_animations: bool,
+}
+
+impl Default for PackPolicy {
+    fn default() -> Self {
+        Self {
+            ground: GroundPolicy::Grounded,
+            allow_obb_overlap: false,
+            strict_zfight: false,
+            require_anim_bones: true,
+            require_uv_in_bounds: true,
+            sample_animations: true,
+        }
+    }
+}
+
+impl PackPolicy {
+    pub fn describe(&self) -> String {
+        format!(
+            "ground={:?},allow_obb_overlap={},strict_zfight={},require_anim_bones={},require_uv_in_bounds={},sample_animations={}",
+            self.ground,
+            self.allow_obb_overlap,
+            self.strict_zfight,
+            self.require_anim_bones,
+            self.require_uv_in_bounds,
+            self.sample_animations
+        )
+    }
 }
 
 impl ValidationReport {
@@ -47,6 +152,20 @@ impl ValidationReport {
     pub fn to_json(&self) -> Json {
         let mut obj = Json::object();
         obj.insert("valid", Json::Bool(self.is_valid()));
+        obj.insert("ready_for_pack", Json::Bool(self.ready_for_pack));
+        obj.insert("policy", Json::String(self.policy.clone()));
+        obj.insert(
+            "pose_samples_checked",
+            Json::Number(self.pose_samples_checked as f64),
+        );
+        obj.insert(
+            "findings",
+            Json::Array(self.findings.iter().map(|f| f.to_json()).collect()),
+        );
+        obj.insert(
+            "not_checked",
+            Json::Array(self.not_checked.iter().cloned().map(Json::String).collect()),
+        );
         obj.insert("model_name", Json::String(self.model_name.clone()));
         obj.insert("format", Json::String(self.format.clone()));
         obj.insert("bone_count", Json::Number(self.bone_count as f64));
@@ -188,7 +307,92 @@ struct Obb3 {
     half: Vec3,
 }
 
+/// Linear interpolation across rotation keyframes at time `t`.
+/// Convention (documented, to verify against vanilla fixtures): keyframe
+/// rotation values are DELTAS added to the bone's rest rotation; values
+/// before the first key hold the first key, after the last hold the last.
+fn interp_rotation(kfs: &[&crate::bbmodel::BbKeyframe], t: f64) -> Option<Vec3> {
+    if kfs.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<&crate::bbmodel::BbKeyframe> = kfs.to_vec();
+    sorted.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+    let val = |k: &crate::bbmodel::BbKeyframe| -> Option<Vec3> {
+        let v = [
+            k.values[0].as_f64()?,
+            k.values[1].as_f64()?,
+            k.values[2].as_f64()?,
+        ];
+        v.iter().all(|x| x.is_finite()).then_some(v)
+    };
+    let first = sorted[0];
+    if t <= first.time {
+        return val(first);
+    }
+    let last = sorted[sorted.len() - 1];
+    if t >= last.time {
+        return val(last);
+    }
+    for w in sorted.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if t >= a.time && t <= b.time {
+            let (va, vb) = (val(a)?, val(b)?);
+            let span = b.time - a.time;
+            let f = if span <= f64::EPSILON { 0.0 } else { (t - a.time) / span };
+            return Some([
+                va[0] + (vb[0] - va[0]) * f,
+                va[1] + (vb[1] - va[1]) * f,
+                va[2] + (vb[2] - va[2]) * f,
+            ]);
+        }
+    }
+    None
+}
+
+/// Sample times for one clip: every rotation key time + interval midpoints,
+/// capped at 32 samples (bounded validation budget).
+fn pose_sample_times(kfs_all: &[f64], length: f64) -> Vec<f64> {
+    let mut times: Vec<f64> = kfs_all
+        .iter()
+        .copied()
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .collect();
+    if times.is_empty() {
+        times.push(0.0);
+        if length.is_finite() && length > 0.0 {
+            times.push(length);
+        }
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    times.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let mut with_mid = Vec::with_capacity(times.len() * 2);
+    for w in times.windows(2) {
+        with_mid.push(w[0]);
+        with_mid.push((w[0] + w[1]) * 0.5);
+    }
+    with_mid.push(*times.last().unwrap_or(&0.0));
+    if with_mid.len() > 32 {
+        // even down-select, always keeping first and last
+        let n = with_mid.len();
+        let step = (n - 1) as f64 / 31.0;
+        let mut out: Vec<f64> = (0..32).map(|i| with_mid[(i as f64 * step).round() as usize]).collect();
+        out[0] = with_mid[0];
+        out[31] = with_mid[n - 1];
+        out.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        out
+    } else {
+        with_mid
+    }
+}
+
 pub fn validate_bbmodel(model: &BbModel) -> ValidationReport {
+    validate_bbmodel_with_policy(model, &PackPolicy::default())
+}
+
+/// Validate under an explicit pack policy. `errors`/`warnings` keep their
+/// historical lenient semantics (`valid` = no hard errors); the structured
+/// `findings` + `ready_for_pack` bit are what pack gates consult.
+pub fn validate_bbmodel_with_policy(model: &BbModel, policy: &PackPolicy) -> ValidationReport {
     let bone_map: BTreeMap<&str, &BbBone> =
         model.bones.iter().map(|b| (b.name.as_str(), b)).collect();
     let known_bones: BTreeSet<&str> = model.bones.iter().map(|b| b.name.as_str()).collect();
@@ -268,6 +472,68 @@ pub fn validate_bbmodel(model: &BbModel) -> ValidationReport {
         }
     }
 
+    // ---- T3: sampled animation poses (rotation channels) ----
+    let mut pose_samples_checked = 0usize;
+    // pair (a,b) → (worst penetration, time, clip)
+    let mut pose_pairs: BTreeMap<(String, String), (f64, f64, String)> = BTreeMap::new();
+    if policy.sample_animations && !model.animations.is_empty() {
+        for anim in &model.animations {
+            let mut key_times: Vec<f64> = Vec::new();
+            for kfs in anim.bones.values() {
+                for k in kfs {
+                    if k.channel == "rotation" {
+                        key_times.push(k.time);
+                    }
+                }
+            }
+            let samples = pose_sample_times(&key_times, anim.length);
+            for t in samples {
+                pose_samples_checked += 1;
+                let mut anim_rot: BTreeMap<String, Vec3> = BTreeMap::new();
+                for (bone_name, kfs) in &anim.bones {
+                    let rot_keys: Vec<&crate::bbmodel::BbKeyframe> =
+                        kfs.iter().filter(|k| k.channel == "rotation").collect();
+                    if let Some(delta) = interp_rotation(&rot_keys, t) {
+                        if let Some(bone) = bone_map.get(bone_name.as_str()) {
+                            anim_rot.insert(
+                                bone_name.clone(),
+                                [
+                                    bone.rotation[0] + delta[0],
+                                    bone.rotation[1] + delta[1],
+                                    bone.rotation[2] + delta[2],
+                                ],
+                            );
+                        }
+                    }
+                }
+                let pose_obbs: Vec<(&BbElement, Obb3)> = model
+                    .elements
+                    .iter()
+                    .filter(|e| e.visibility && e.kind != "locator")
+                    .map(|e| (e, element_world_obb_ex(e, &bone_map, &anim_rot)))
+                    .collect();
+                for i in 0..pose_obbs.len() {
+                    for j in (i + 1)..pose_obbs.len() {
+                        let (ea, oa) = &pose_obbs[i];
+                        let (eb, ob) = &pose_obbs[j];
+                        let pen = obb_penetration(oa, ob);
+                        if pen > 0.05 {
+                            let key = if ea.name <= eb.name {
+                                (ea.name.clone(), eb.name.clone())
+                            } else {
+                                (eb.name.clone(), ea.name.clone())
+                            };
+                            let entry = pose_pairs.entry(key).or_insert((pen, t, anim.name.clone()));
+                            if pen > entry.0 {
+                                *entry = (pen, t, anim.name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let has_bounds = world_min[0].is_finite();
     let min_y = if has_bounds { world_min[1] } else { 0.0 };
     let grounded_at_y0 = !has_bounds || min_y.abs() <= 0.75;
@@ -327,6 +593,225 @@ pub fn validate_bbmodel(model: &BbModel) -> ValidationReport {
         ));
     }
 
+    // ---- structured findings (stable rule ids; the pack gate input) ----
+    let mut findings = Vec::new();
+    if !model.duplicate_uuids.is_empty() {
+        findings.push(Finding::new(
+            "dup_uuid",
+            Severity::Error,
+            "-",
+            format!("duplicate UUIDs: {}", model.duplicate_uuids.join(", ")),
+        ));
+    }
+    if !model.orphan_outliner_refs.is_empty() {
+        findings.push(Finding::new(
+            "orphan_ref",
+            Severity::Error,
+            "-",
+            format!("outliner refs to missing UUIDs: {}", model.orphan_outliner_refs.join(", ")),
+        ));
+    }
+    if !zero_volume_elements.is_empty() {
+        findings.push(Finding::new(
+            "zero_volume",
+            Severity::Error,
+            zero_volume_elements.join(","),
+            "degenerate zero-area/volume cubes".to_string(),
+        ));
+    }
+    if !missing_animation_bones.is_empty() {
+        findings.push(Finding::new(
+            "anim_missing_bone",
+            if policy.require_anim_bones { Severity::Error } else { Severity::Warning },
+            missing_animation_bones.join(","),
+            "animation channels target nonexistent bones".to_string(),
+        ));
+    }
+    if !ungrouped_elements.is_empty() {
+        findings.push(Finding::new(
+            "ungrouped_cube",
+            Severity::Warning,
+            ungrouped_elements.join(","),
+            "Bedrock cubes not parented to any bone".to_string(),
+        ));
+    }
+    if !has_bounds && model.elements.iter().any(|e| e.visibility && e.kind != "locator") {
+        findings.push(Finding::new(
+            "no_bounds",
+            Severity::Error,
+            "-",
+            "visible elements produced no world bounds".to_string(),
+        ));
+    } else if !grounded_at_y0 {
+        match policy.ground {
+            GroundPolicy::Grounded => findings.push(Finding::new(
+                "ground_deviation",
+                Severity::Error,
+                "-",
+                format!("min_y={min_y:.2} deviates from ground plane Y=0 (policy=grounded; pass ground_policy=floating for flying/hanging entities)"),
+            )),
+            GroundPolicy::Floating => findings.push(Finding::new(
+                "ground_deviation",
+                Severity::Info,
+                "-",
+                format!("min_y={min_y:.2} — not applicable under policy=floating"),
+            )),
+        }
+    } else if policy.ground == GroundPolicy::Floating {
+        findings.push(Finding::new(
+            "ground_deviation",
+            Severity::Info,
+            "-",
+            "ground check skipped (policy=floating)".to_string(),
+        ));
+    }
+    for o in &obb_overlaps {
+        findings.push(Finding::new(
+            "obb_overlap",
+            if policy.allow_obb_overlap { Severity::Warning } else { Severity::Error },
+            format!("{}↔{}", o.a, o.b),
+            format!("penetration {:.2}u", o.penetration),
+        ));
+    }
+    for ((a, b), (pen, t, clip)) in &pose_pairs {
+        findings.push(Finding::new(
+            "anim_pose_overlap",
+            if policy.allow_obb_overlap { Severity::Warning } else { Severity::Error },
+            format!("{a}↔{b}"),
+            format!("penetration {pen:.2}u at t={t:.2}s in {clip} (sampled pose)"),
+        ));
+    }
+    for c in &coplanar_zfighting {
+        findings.push(Finding::new(
+            "zfight_coplanar",
+            if policy.strict_zfight { Severity::Error } else { Severity::Warning },
+            format!("{}↔{} ({})", c.a, c.b, c.axis),
+            "coplanar faces with identical inflate".to_string(),
+        ));
+    }
+
+    // finite-everything scan (coords, rotations, inflate, uv, keyframes)
+    let mut non_finite = Vec::new();
+    let check3 = |name: &str, v: &Vec3, sink: &mut Vec<String>| {
+        if v.iter().any(|x| !x.is_finite()) {
+            sink.push(name.to_string());
+        }
+    };
+    for b in &model.bones {
+        check3(&b.name, &b.origin, &mut non_finite);
+        check3(&b.name, &b.rotation, &mut non_finite);
+    }
+    for e in &model.elements {
+        check3(&e.name, &e.from, &mut non_finite);
+        check3(&e.name, &e.to, &mut non_finite);
+        check3(&e.name, &e.origin, &mut non_finite);
+        check3(&e.name, &e.rotation, &mut non_finite);
+        if e.uv_offset.iter().any(|x| !x.is_finite()) || !e.inflate.is_finite() {
+            non_finite.push(e.name.clone());
+        }
+    }
+    for a in &model.animations {
+        if !a.length.is_finite() {
+            non_finite.push(format!("{}:length", a.name));
+        }
+        for (bone, kfs) in &a.bones {
+            for k in kfs {
+                if !k.time.is_finite() || k.values.iter().any(|v| v.as_f64().map(|n| !n.is_finite()).unwrap_or(true)) {
+                    non_finite.push(format!("{}:{}@{}", a.name, bone, k.time));
+                }
+            }
+        }
+    }
+    if !non_finite.is_empty() {
+        findings.push(Finding::new(
+            "non_finite",
+            Severity::Error,
+            non_finite.join(","),
+            "non-finite coordinates/rotations/uv/keyframes".to_string(),
+        ));
+    }
+
+    // UV bounds (box-UV footprint + per-face rects) — finite and on-canvas
+    if policy.require_uv_in_bounds {
+        let tw = model.tex_width as f64;
+        let th = model.tex_height as f64;
+        let mut uv_bad = Vec::new();
+        for e in &model.elements {
+            if !e.visibility || e.kind != "cube" {
+                continue;
+            }
+            if e.box_uv {
+                let r = |v: f64| (v.abs().round() as i64).max(1) as f64;
+                let (w, h, d) = (
+                    r(e.to[0] - e.from[0]),
+                    r(e.to[1] - e.from[1]),
+                    r(e.to[2] - e.from[2]),
+                );
+                let (fw, fh) = (2.0 * (w + d), d + h);
+                let (u0, v0) = (e.uv_offset[0], e.uv_offset[1]);
+                if u0 < 0.0 || v0 < 0.0 || u0 + fw > tw + 0.5 || v0 + fh > th + 0.5 {
+                    uv_bad.push(format!("{}(box {u0},{v0} {fw}x{fh})", e.name));
+                }
+            } else if let Some(faces) = &e.faces {
+                if let Some(map) = faces.as_object() {
+                    for (face, val) in map {
+                        let Some(fo) = val.as_object() else { continue };
+                        let Some(uv) = fo.get("uv").and_then(Json::as_array) else { continue };
+                        if uv.len() != 2 {
+                            continue;
+                        }
+                        let (u, v) = (uv[0].as_f64().unwrap_or(f64::NAN), uv[1].as_f64().unwrap_or(f64::NAN));
+                        let (sw, sh) = match fo.get("uv_size").and_then(Json::as_array) {
+                            Some(sz) if sz.len() == 2 => (
+                                sz[0].as_f64().unwrap_or(0.0),
+                                sz[1].as_f64().unwrap_or(0.0),
+                            ),
+                            _ => (0.0, 0.0),
+                        };
+                        if !u.is_finite() || !v.is_finite()
+                            || u < 0.0 || v < 0.0
+                            || u + sw.abs() > tw + 0.5
+                            || v + sh.abs() > th + 0.5
+                        {
+                            uv_bad.push(format!("{}:{face}", e.name));
+                        }
+                    }
+                }
+            }
+        }
+        if !uv_bad.is_empty() {
+            findings.push(Finding::new(
+                "uv_out_of_bounds",
+                Severity::Error,
+                uv_bad.join(","),
+                format!("UV rectangles outside {}x{} canvas", model.tex_width, model.tex_height),
+            ));
+        }
+    }
+
+    if model.elements.iter().all(|e| e.kind == "locator" || !e.visibility) {
+        findings.push(Finding::new(
+            "empty_model",
+            Severity::Error,
+            "-",
+            "no visible cubes — nothing to pack".to_string(),
+        ));
+    }
+
+    let ready_for_pack = !findings.iter().any(|f| f.severity == Severity::Error) && errors.is_empty();
+    let not_checked = vec![
+        "uv_overlap: pairwise UV rectangle overlap not checked (run uv_pack + render_svg)".to_string(),
+        if policy.sample_animations {
+            format!(
+                "pose sampling ({} time-sample(s)): rotation channels only, linear interp, additive-to-rest convention — position channels, easing curves and interpolation modes beyond linear not_checked",
+                pose_samples_checked
+            )
+        } else {
+            "animated_pose_sampling: disabled by policy (sample_animations=false)".to_string()
+        },
+        "visual/in-game: not_checked — structural checks only; use the offline viewer for texture/animation sign-off".to_string(),
+    ];
+
     ValidationReport {
         model_name: model.name.clone(),
         format: model.model_format.clone(),
@@ -350,6 +835,11 @@ pub fn validate_bbmodel(model: &BbModel) -> ValidationReport {
         coplanar_zfighting,
         errors,
         warnings,
+        findings,
+        ready_for_pack,
+        not_checked,
+        policy: policy.describe(),
+        pose_samples_checked,
     }
 }
 
@@ -410,6 +900,15 @@ fn mat_mul(a: &[Vec3; 3], b: &[Vec3; 3]) -> [Vec3; 3] {
 }
 
 fn element_world_obb(el: &BbElement, bone_map: &BTreeMap<&str, &BbBone>) -> Obb3 {
+    element_world_obb_ex(el, bone_map, &BTreeMap::new())
+}
+
+/// `anim_rot` overrides bone rest rotations (total = rest + sampled delta).
+fn element_world_obb_ex(
+    el: &BbElement,
+    bone_map: &BTreeMap<&str, &BbBone>,
+    anim_rot: &BTreeMap<String, Vec3>,
+) -> Obb3 {
     let inf = el.inflate;
     let min = [
         el.from[0].min(el.to[0]) - inf,
@@ -445,8 +944,9 @@ fn element_world_obb(el: &BbElement, bone_map: &BTreeMap<&str, &BbBone>) -> Obb3
         }
         guard += 1;
         if let Some(bone) = bone_map.get(bname) {
-            if !is_zero_rot(&bone.rotation) {
-                let brot = rot_zyx(bone.rotation);
+            let total = anim_rot.get(bname).copied().unwrap_or(bone.rotation);
+            if !is_zero_rot(&total) {
+                let brot = rot_zyx(total);
                 center = add(bone.origin, mat_vec(&brot, sub(center, bone.origin)));
                 axes = mat_mul(&brot, &axes);
             }
@@ -606,5 +1106,195 @@ mod tests {
         };
         assert!(obb_penetration(&a, &b_overlap) > 0.5);
         assert_eq!(obb_penetration(&a, &b_disjoint), 0.0);
+    }
+
+    fn cube(name: &str, from: Vec3, to: Vec3) -> crate::bbmodel::BbElement {
+        crate::bbmodel::BbElement {
+            uuid: format!("u-{name}"),
+            kind: "cube".into(),
+            name: name.into(),
+            parent_bone: Some("root".into()),
+            from,
+            to,
+            origin: [0.0; 3],
+            rotation: [0.0; 3],
+            inflate: 0.0,
+            mirror_uv: false,
+            box_uv: true,
+            uv_offset: [0.0, 0.0],
+            faces: None,
+            visibility: true,
+        }
+    }
+
+    fn root_bone() -> crate::bbmodel::BbBone {
+        crate::bbmodel::BbBone {
+            uuid: "b1".into(),
+            name: "root".into(),
+            parent: None,
+            origin: [0.0; 3],
+            rotation: [0.0; 3],
+            mirror_uv: false,
+            visibility: true,
+        }
+    }
+
+    fn model(elements: Vec<crate::bbmodel::BbElement>) -> crate::bbmodel::BbModel {
+        crate::bbmodel::BbModel {
+            name: "t".into(),
+            model_format: "bedrock".into(),
+            model_identifier: "geometry.t".into(),
+            tex_width: 64,
+            tex_height: 64,
+            bones: vec![root_bone()],
+            elements,
+            textures: vec![crate::bbmodel::BbTexture { png_bytes: vec![0x89, b'P', b'N', b'G'] }],
+            animations: vec![],
+            duplicate_uuids: vec![],
+            orphan_outliner_refs: vec![],
+        }
+    }
+
+    fn has_finding(r: &ValidationReport, id: &str, sev: Severity) -> bool {
+        r.findings.iter().any(|f| f.id == id && f.severity == sev)
+    }
+
+    #[test]
+    fn ready_for_pack_clean_grounded_model() {
+        let m = model(vec![cube("body", [0.0, 0.0, 0.0], [4.0, 4.0, 4.0])]);
+        let r = validate_bbmodel(&m);
+        assert!(r.is_valid());
+        assert!(r.ready_for_pack, "findings: {:?}", r.findings);
+        assert!(!r.not_checked.is_empty(), "must state what was not checked");
+    }
+
+    #[test]
+    fn empty_model_never_ready() {
+        let m = model(vec![]);
+        let r = validate_bbmodel(&m);
+        assert!(!r.ready_for_pack, "empty model must not pass the gate");
+        assert!(has_finding(&r, "empty_model", Severity::Error));
+    }
+
+    #[test]
+    fn ground_policy_gates_floating_entities() {
+        let m = model(vec![cube("body", [0.0, 10.0, 0.0], [4.0, 14.0, 4.0])]);
+        let strict = validate_bbmodel(&m);
+        assert!(!strict.ready_for_pack, "floating model fails grounded policy");
+        assert!(has_finding(&strict, "ground_deviation", Severity::Error));
+
+        let floating = PackPolicy { ground: GroundPolicy::Floating, ..PackPolicy::default() };
+        let r = validate_bbmodel_with_policy(&m, &floating);
+        assert!(r.ready_for_pack, "floating policy must accept it: {:?}", r.findings);
+        assert!(has_finding(&r, "ground_deviation", Severity::Info));
+        assert!(r.policy.contains("Floating"));
+    }
+
+    #[test]
+    fn obb_overlap_policy_controls_gate() {
+        let m = model(vec![
+            cube("a", [0.0, 0.0, 0.0], [4.0, 4.0, 4.0]),
+            cube("b", [2.0, 0.0, 0.0], [6.0, 4.0, 4.0]),
+        ]);
+        let strict = validate_bbmodel(&m);
+        assert!(!strict.ready_for_pack, "overlap must block by default");
+        assert!(has_finding(&strict, "obb_overlap", Severity::Error));
+
+        let allow = PackPolicy { allow_obb_overlap: true, ..PackPolicy::default() };
+        let r = validate_bbmodel_with_policy(&m, &allow);
+        assert!(r.ready_for_pack, "allowed overlap must pass: {:?}", r.findings);
+        assert!(has_finding(&r, "obb_overlap", Severity::Warning));
+    }
+
+    #[test]
+    fn uv_out_of_bounds_blocks() {
+        let mut c = cube("body", [0.0, 0.0, 0.0], [40.0, 40.0, 4.0]);
+        c.uv_offset = [60.0, 60.0]; // footprint far exceeds 64x64
+        let r = validate_bbmodel(&model(vec![c]));
+        assert!(!r.ready_for_pack);
+        assert!(has_finding(&r, "uv_out_of_bounds", Severity::Error));
+    }
+
+    #[test]
+    fn non_finite_blocks() {
+        let mut c = cube("body", [0.0, 0.0, 0.0], [4.0, 4.0, 4.0]);
+        c.from[1] = f64::NAN;
+        let r = validate_bbmodel(&model(vec![c]));
+        assert!(!r.ready_for_pack);
+        assert!(has_finding(&r, "non_finite", Severity::Error));
+    }
+
+    #[test]
+    fn strict_zfight_is_optional() {
+        // two cubes sharing a face plane with equal inflate
+        let m = model(vec![
+            cube("a", [0.0, 0.0, 0.0], [4.0, 4.0, 4.0]),
+            cube("b", [1.0, 4.0, 1.0], [3.0, 8.0, 3.0]),
+        ]);
+        let r = validate_bbmodel(&m);
+        let has_z = r.findings.iter().any(|f| f.id == "zfight_coplanar");
+        if has_z {
+            assert!(r.ready_for_pack, "z-fight is warning-only by default");
+            let strict = PackPolicy { strict_zfight: true, ..PackPolicy::default() };
+            let r2 = validate_bbmodel_with_policy(&m, &strict);
+            assert!(!r2.ready_for_pack, "strict_zfight must block");
+        }
+    }
+
+    #[test]
+    fn pose_sampling_catches_mid_anim_collision() {
+        use crate::bbmodel::{BbAnimation, BbKeyframe, BbModel};
+        use std::collections::BTreeMap;
+        // rest pose: body x0..3, arm x5..6 — a safe gap; both grounded.
+        let body = cube("body", [0.0, 0.0, 0.0], [3.0, 4.0, 2.0]);
+        let mut arm = cube("arm", [5.0, 0.0, 0.0], [6.0, 4.0, 2.0]);
+        arm.parent_bone = Some("arm_b".into());
+        let mut m = model(vec![body, arm]);
+        m.bones.push(crate::bbmodel::BbBone {
+            uuid: "b2".into(),
+            name: "arm_b".into(),
+            parent: Some("root".into()),
+            origin: [4.0, 2.0, 0.0],
+            rotation: [0.0; 3],
+            mirror_uv: false,
+            visibility: true,
+        });
+        // swing the arm -90° about Z at t=1 → sweeps into the body
+        m.animations.push(BbAnimation {
+            name: "animation.t.swing".into(),
+            loop_mode: "loop".into(),
+            length: 1.0,
+            bones: BTreeMap::from([(
+                "arm_b".to_string(),
+                vec![BbKeyframe {
+                    channel: "rotation".into(),
+                    time: 1.0,
+                    values: [
+                        Json::Number(0.0),
+                        Json::Number(0.0),
+                        Json::Number(-90.0),
+                    ],
+                }],
+            )]),
+        });
+
+        // rest pose is fine; sampling off keeps it that way
+        let rest = validate_bbmodel_with_policy(
+            &m,
+            &PackPolicy { sample_animations: false, ..PackPolicy::default() },
+        );
+        assert!(rest.ready_for_pack, "rest pose must be safe: {:?}", rest.findings);
+        assert_eq!(rest.pose_samples_checked, 0);
+
+        // default policy samples poses and catches the swing
+        let r = validate_bbmodel(&m);
+        assert!(r.pose_samples_checked > 0, "must report samples checked");
+        let hit = r
+            .findings
+            .iter()
+            .find(|f| f.id == "anim_pose_overlap")
+            .unwrap_or_else(|| panic!("pose overlap missed; findings: {:?}", r.findings));
+        assert!(hit.detail.contains("t="), "evidence must carry time: {}", hit.detail);
+        assert!(!r.ready_for_pack);
     }
 }

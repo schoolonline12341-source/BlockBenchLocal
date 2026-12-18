@@ -86,7 +86,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 ./forge/target/release/forge call validate_model '{}'
 ./forge/target/release/forge call pack_mcaddon '{"namespace":"custom"}'
 
-# Prove everything end-to-end (76 assertions: modeling → export → jail → MCP):
+# Prove everything end-to-end (98 assertions: modeling → export → jail → MCP):
 bash scripts/test_forge.sh
 ```
 
@@ -165,9 +165,9 @@ npm test            # Runs all automated Node, security, headless, link/license,
 
 # Rust suites (require a Rust toolchain; zero crates.io dependencies)
 cargo test --manifest-path bbtool/Cargo.toml --offline   # Model Doctor unit tests
-cargo test --manifest-path forge/Cargo.toml --offline    # bedrock-forge unit tests (32)
+cargo test --manifest-path forge/Cargo.toml --offline    # bedrock-forge unit tests (36)
 bash scripts/verify_bbtool_e2e.sh                        # bbtool end-to-end pipeline
-bash scripts/test_forge.sh                               # bedrock-forge end-to-end (76 asserts)
+bash scripts/test_forge.sh                               # bedrock-forge end-to-end (98 asserts)
 ```
 
 ## License

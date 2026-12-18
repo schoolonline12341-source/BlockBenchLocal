@@ -58,6 +58,8 @@ pub struct Config {
     pub port: u16,
     pub allow_non_loopback: bool,
     pub auth_token: Option<String>,
+    /// Concurrent TCP connections served before new ones get 503.
+    pub max_connections: usize,
     /// Canonical absolute workspace root; every sandbox path resolves inside it.
     pub workspace_root: PathBuf,
     /// Canonical absolute roots that reads/writes may touch.
@@ -103,6 +105,7 @@ impl Config {
             "auth_token_required",
             Json::Bool(self.auth_token.is_some()),
         );
+        o.insert("max_connections", Json::Number(self.max_connections as f64));
         o.insert(
             "workspace_root",
             Json::String(self.workspace_root.display().to_string()),
@@ -226,6 +229,10 @@ fn join_root(root: &Path, value: &str) -> PathBuf {
     }
 }
 
+fn num_field(doc: &Json, key: &str) -> Option<f64> {
+    doc.get(key).and_then(Json::as_f64)
+}
+
 fn str_field(root: &Json, key: &str) -> Option<String> {
     root.get(key).and_then(Json::as_str).map(str::to_string)
 }
@@ -309,6 +316,7 @@ fn load_inner(path: Option<&Path>, _flags: &[String]) -> Result<Config, String> 
         port: 8000,
         allow_non_loopback: false,
         auth_token: None,
+        max_connections: 64,
         workspace_root: workspace.clone(),
         allowed_roots: vec![workspace.clone()],
         session_path: workspace.join("output").join(".forge-session.json"),
@@ -340,6 +348,9 @@ fn load_inner(path: Option<&Path>, _flags: &[String]) -> Result<Config, String> 
         }
         if let Some(v) = str_field(&doc, "auth_token") {
             cfg.auth_token = Some(v);
+        }
+        if let Some(v) = num_field(&doc, "max_connections") {
+            cfg.max_connections = (v as usize).clamp(1, 4096);
         }
         if let Some(v) = str_field(&doc, "workspace_root") {
             cfg.workspace_root = canonicalize_create_roots(&join_root(&workspace, &v))?;
@@ -458,11 +469,12 @@ fn finalize(mut cfg: Config) -> Result<Config, String> {
             ));
         }
         if cfg.auth_token.is_none() {
-            // Unauthenticated exposure: hard-disable the most dangerous tool.
-            if cfg.shell.enabled {
-                cfg.shell.enabled = false;
-                cfg.disabled_tools.push("shell_exec".into());
-            }
+            // P0: a non-loopback bind without a token is refused outright —
+            // disabling only shell_exec still leaves models/mutating routes
+            // open to anyone who can reach the port.
+            return Err(
+                "refusing non-loopback bind without auth_token: set FORGE_AUTH_TOKEN (or auth_token in config); HTTP mutating routes must be authenticated".into(),
+            );
         }
     }
     Ok(cfg)

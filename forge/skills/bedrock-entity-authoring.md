@@ -51,3 +51,23 @@ Download artifacts from `GET /files/`.
 - Animations reference bones by NAME: keyframe only bones that exist.
 - Mirroring (`cube_mirror`) crosses X=0 — re-run `uv_pack` afterwards.
 - Textures must exist before painting; `texture_generate` creates one.
+
+## Gates you must respect (2026-12 plan)
+
+- **Ground policy is explicit.** Default validation assumes a grounded entity
+  (`min_y≈0`). Flying/hanging/floating mobs must pass
+  `ground_policy: "floating"` to `validate_model` / `pack_mcaddon` — otherwise
+  `ground_deviation` blocks `ready_for_pack`.
+- **Pose sampling is on by default.** `validate_model` samples rotation
+  keyframes (key times + midpoints, ≤32/clip, additive-to-rest convention)
+  and reports `anim_pose_overlap` with `t=` evidence. Intentional layered
+  geometry → `allow_obb_overlap: true` (downgrades to warning, recorded).
+- **`pack_mcaddon` fails closed:** session must be `ready_for_pack` under the
+  requested policy, and every emitted archive is stage-checked
+  (`check_pack`) before an atomic publish. No partial `.mcaddon` can appear.
+- **Locators** (`kind:"locator"`, e.g. `mouth`, `right_hand_item`) export to
+  Bedrock bone `locators` and round-trip through `import_geo` — add them when
+  the entity spec needs particle/item attachment points.
+- **`render_svg` is a schematic** (`visual_status: not_checked`): rest-pose
+  rotations are applied, textures/animation are not — never treat it as a
+  visual pass.

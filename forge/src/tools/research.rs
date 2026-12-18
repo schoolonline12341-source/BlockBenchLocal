@@ -88,11 +88,12 @@ pub fn score_from(report: &ValidationReport, model: &BbModel) -> Json {
     push(
         "valid",
         0.35,
-        report.errors.is_empty() && report.element_count > 0,
+        report.ready_for_pack,
         format!(
-            "{} validation error(s), {} cube(s)",
+            "ready_for_pack={} ({} error(s), policy={})",
+            report.ready_for_pack,
             report.errors.len(),
-            report.element_count
+            report.policy
         ),
     );
     push(
@@ -204,6 +205,55 @@ fn model_score(ctx: &Ctx, _args: &Json) -> Result<Json, String> {
 // The ledger
 // ---------------------------------------------------------------------------
 
+/// SHA-256 of the persisted session model — binds an entry to an artifact.
+fn session_fingerprint(ctx: &Ctx) -> Option<String> {
+    let path = ctx.session_path();
+    let bytes = std::fs::read(&path).ok()?;
+    Some(crate::sha256::sha256_hex(&bytes))
+}
+
+/// Run the default pack gate on the current session (T7: entries carry the
+/// gate outcome instead of trusting the caller's story).
+fn session_gate(ctx: &Ctx) -> Option<(bool, Vec<String>)> {
+    let path = ctx.session_path();
+    let text = std::fs::read_to_string(&path).ok()?;
+    let model = BbModel::parse_str(&text).ok()?;
+    let report = validate_bbmodel(&model);
+    let blocking = report
+        .findings
+        .iter()
+        .filter(|f| f.severity == bbtool::validate::Severity::Error)
+        .map(|f| f.id.clone())
+        .collect();
+    Some((report.ready_for_pack, blocking))
+}
+
+/// autoresearch keep-rule: `kept` requires BOTH a passing gate AND a
+/// strictly improved score. Anything else is downgraded to `inconclusive`
+/// with the reason recorded — the ledger cannot be talked into a story.
+pub fn enforce_verdict(entry: &mut Json, gates_ready: bool) {
+    let verdict = entry.get("verdict").and_then(Json::as_str).unwrap_or("");
+    if verdict != "kept" {
+        return;
+    }
+    let before = entry.get("before").and_then(Json::as_f64);
+    let after = entry.get("after").and_then(Json::as_f64);
+    let improved = matches!((before, after), (Some(b), Some(a)) if a > b);
+    if !gates_ready {
+        entry.insert("verdict", Json::String("inconclusive".into()));
+        entry.insert(
+            "verdict_enforced",
+            Json::String("kept blocked: pack gate not ready (ready_for_pack=false)".into()),
+        );
+    } else if !improved {
+        entry.insert("verdict", Json::String("inconclusive".into()));
+        entry.insert(
+            "verdict_enforced",
+            Json::String("kept blocked: score did not strictly improve".into()),
+        );
+    }
+}
+
 fn ledger_path(ctx: &Ctx) -> PathBuf {
     let cfg = ctx.config.read().unwrap_or_else(|p| p.into_inner());
     cfg.export_dir.join("experiments.jsonl")
@@ -250,6 +300,35 @@ fn research_append(ctx: &Ctx, args: &Json) -> Result<Json, String> {
     entry.insert("verdict", Json::String(verdict));
     entry.insert("notes", Json::String(notes));
 
+    // Reproducibility: artifact fingerprint + validator/policy version +
+    // the actual gate outcome, computed here — not caller-asserted.
+    if let Some(b) = opt_str(args, "baseline_sha256") {
+        entry.insert("baseline_sha256", Json::String(b));
+    }
+    if let Some(h) = session_fingerprint(ctx) {
+        entry.insert("candidate_sha256", Json::String(h));
+    }
+    entry.insert(
+        "validator_version",
+        Json::String(format!("forge/{}+gate-v1", env!("CARGO_PKG_VERSION"))),
+    );
+    entry.insert(
+        "profile",
+        Json::String(bbtool::validate::PackPolicy::default().describe()),
+    );
+    let mut gates_ready = true;
+    if let Some((ready, blocking)) = session_gate(ctx) {
+        gates_ready = ready;
+        let mut g = Json::object();
+        g.insert("ready_for_pack", Json::Bool(ready));
+        g.insert(
+            "blocking",
+            Json::Array(blocking.into_iter().map(Json::String).collect()),
+        );
+        entry.insert("gates", g);
+    }
+    enforce_verdict(&mut entry, gates_ready);
+
     let path = ledger_path(ctx);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -271,6 +350,19 @@ fn research_append(ctx: &Ctx, args: &Json) -> Result<Json, String> {
 
     let mut out = Json::object();
     out.insert("appended", Json::Bool(true));
+    out.insert(
+        "verdict",
+        Json::String(
+            entry
+                .get("verdict")
+                .and_then(Json::as_str)
+                .unwrap_or("inconclusive")
+                .to_string(),
+        ),
+    );
+    if let Some(e) = entry.get("verdict_enforced") {
+        out.insert("verdict_enforced", e.clone());
+    }
     out.insert("path", Json::String(path.display().to_string()));
     out.insert("experiments_total", Json::Number(total as f64));
     if let Some(d) = delta {
@@ -283,6 +375,7 @@ fn research_report(ctx: &Ctx, _args: &Json) -> Result<Json, String> {
     let path = ledger_path(ctx);
     let text = std::fs::read_to_string(&path).unwrap_or_default();
 
+    let mut versions: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut kept = 0.0;
     let mut discarded = 0.0;
     let mut inconclusive = 0.0;
@@ -295,6 +388,9 @@ fn research_report(ctx: &Ctx, _args: &Json) -> Result<Json, String> {
                 Some("discarded") => discarded += 1.0,
                 Some("inconclusive") => inconclusive += 1.0,
                 _ => {}
+            }
+            if let Some(v) = e.get("validator_version").and_then(Json::as_str) {
+                versions.insert(v.to_string());
             }
             if let Some(d) = e.get("delta").and_then(Json::as_f64) {
                 deltas.push(d);
@@ -326,6 +422,19 @@ fn research_report(ctx: &Ctx, _args: &Json) -> Result<Json, String> {
         out.insert("best_delta", Json::Number(best_delta));
     }
     out.insert("recent", Json::Array(recent));
+    out.insert(
+        "validator_versions",
+        Json::Array(versions.iter().cloned().map(Json::String).collect()),
+    );
+    if versions.len() > 1 {
+        out.insert(
+            "warning",
+            Json::String(
+                "mixed validator_version entries — deltas across versions are not comparable"
+                    .into(),
+            ),
+        );
+    }
     out.insert(
         "evidence",
         Json::Array(vec![Json::String(format!(
@@ -464,5 +573,40 @@ mod tests {
         let s = score_from(&report, &m);
         let v = s.get("verdict").and_then(Json::as_str).unwrap();
         assert!(["excellent", "good", "usable"].contains(&v), "got {v}");
+    }
+
+    #[test]
+    fn kept_requires_improvement_and_gate() {
+        let mut e = Json::object();
+        e.insert("verdict", Json::String("kept".into()));
+        e.insert("before", Json::Number(0.9));
+        e.insert("after", Json::Number(0.5));
+        enforce_verdict(&mut e, true);
+        assert_eq!(e.get("verdict").and_then(Json::as_str), Some("inconclusive"));
+        assert!(e.get("verdict_enforced").is_some());
+
+        let mut e2 = Json::object();
+        e2.insert("verdict", Json::String("kept".into()));
+        e2.insert("before", Json::Number(0.5));
+        e2.insert("after", Json::Number(0.9));
+        enforce_verdict(&mut e2, false); // gate failed
+        assert_eq!(e2.get("verdict").and_then(Json::as_str), Some("inconclusive"));
+
+        let mut e3 = Json::object();
+        e3.insert("verdict", Json::String("kept".into()));
+        e3.insert("before", Json::Number(0.5));
+        e3.insert("after", Json::Number(0.9));
+        enforce_verdict(&mut e3, true);
+        assert_eq!(e3.get("verdict").and_then(Json::as_str), Some("kept"));
+    }
+
+    #[test]
+    fn discarded_verdict_is_not_rewritten() {
+        let mut e = Json::object();
+        e.insert("verdict", Json::String("discarded".into()));
+        e.insert("before", Json::Number(0.9));
+        e.insert("after", Json::Number(0.2));
+        enforce_verdict(&mut e, true);
+        assert_eq!(e.get("verdict").and_then(Json::as_str), Some("discarded"));
     }
 }

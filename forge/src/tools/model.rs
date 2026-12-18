@@ -641,6 +641,19 @@ fn render_svg_tool(ctx: &Ctx, args: &Json) -> Result<Json, String> {
         let mut out = Json::object();
         out.insert("view", Json::String(view));
         out.insert("svg_bytes", Json::Number(svg.len() as f64));
+        // Visual gate honesty (plan T6): a schematic is never a visual pass.
+        out.insert("visual_status", Json::String("not_checked".into()));
+        out.insert(
+            "limitations",
+            Json::Array(vec![
+                Json::String(
+                    "structural schematic only: rest-pose rotations applied (ZYX), but no texture, UV, or animation frames — not a visual/gameplay sign-off".into(),
+                ),
+                Json::String(
+                    "for texture/animation review use the offline viewer (viewer/) or an in-game smoke test; mark visual checks not_checked until then".into(),
+                ),
+            ]),
+        );
         if let Some(p) = save_path {
             let cfg = ctx.config.read().unwrap();
             let written = crate::sandbox::write_file(&cfg, &p, svg.as_bytes())?;

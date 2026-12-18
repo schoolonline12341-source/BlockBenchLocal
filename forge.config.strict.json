@@ -1,0 +1,23 @@
+{
+  "host": "127.0.0.1",
+  "port": 8000,
+  "allow_non_loopback": false,
+  "session_path": "output/.forge-session.json",
+  "export_dir": "output/forge",
+  "skills_dir": "forge/skills",
+  "shell": {
+    "enabled": false,
+    "timeout_ms": 15000,
+    "max_output_bytes": 65536
+  },
+  "disabled_tools": ["shell_exec", "bb_tools", "bb_call", "bridge_call"],
+  "bridges": [
+    {
+      "name": "bb",
+      "enabled": false,
+      "command": ["node", "scripts/call-tool.mjs"],
+      "cwd": ".",
+      "timeout_ms": 60000
+    }
+  ]
+}

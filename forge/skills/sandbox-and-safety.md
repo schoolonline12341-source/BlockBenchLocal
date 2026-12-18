@@ -25,9 +25,14 @@
   Read it with `audit_tail` or the `audit` block of `status` / `GET /status`.
   Tool *arguments* are never logged (they may contain tokens or file
   content) — metadata only: timestamp, tool, ok/err, duration, error text.
-- **Bind policy.** Default bind is `127.0.0.1:8000`. Non-loopback binds
-  require `allow_non_loopback` (or `FORGE_ALLOW_NON_LOOPBACK=1`) and, without
-  an auth token, `shell_exec` is force-disabled.
+- **Bind & HTTP control plane.** Default bind is `127.0.0.1:8000`.
+  Non-loopback binds require `allow_non_loopback` **and** an auth token
+  (startup refuses otherwise). HTTP is always authenticated: token via
+  `x-forge-token` or `Authorization: Bearer` — **query-string tokens are
+  rejected**. Same-origin `Origin` policy (no wildcard CORS), loopback binds
+  answer only loopback `Host` headers (421 otherwise), and `max_connections`
+  (default 64) sheds excess with 503. `serve` generates a boot token if none
+  is configured (printed once in the banner).
 - **Bridge policy.** External bridges (`bb`, `rea`, `craft`) are opt-in via
   config, run as your local user, and are quoted before hitting the shell.
 

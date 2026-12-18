@@ -133,9 +133,15 @@ async function jget(u) {
   if (r.status === 401) { alert('Server requires an auth token — enter it in the header field.'); return null; }
   return r.json();
 }
-function fileUrl(u) {
-  const t = (tokEl() && tokEl().value) || localStorage.getItem(TOKKEY) || '';
-  return t ? u + '?token=' + encodeURIComponent(t) : u;
+// Query tokens are not accepted by the server (URLs leak) — downloads go
+// through an authenticated fetch and arrive as a blob instead.
+async function download(u, name) {
+  const r = await fetch(u, { headers: authHeaders() });
+  if (!r.ok) { alert('download failed: HTTP ' + r.status); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = name || u.split('/').pop() || 'download';
+  document.body.appendChild(a); a.click(); a.remove();
 }
 const SNIPS = {
   http: `{\n  "mcpServers": {\n    "forge": { "url": "${location.origin}/mcp" }\n  }\n}`,
@@ -224,12 +230,14 @@ async function refresh() {
     if (f) {
       const files = (f.files||[]).filter(x => !x.dir);
       document.getElementById('files').innerHTML = files.length
-        ? files.map(x => `<a href="${fileUrl(esc(x.url))}">${esc(x.name)}</a> <span>(${x.size} B)</span>`).join('<br>')
+        ? files.map(x => `<a href="javascript:void(0)" onclick="download('${esc(x.url)}','${esc(x.name)}')" title="authenticated download">${esc(x.name)}</a> <span>(${x.size} B)</span>`).join('<br>')
         : '<i>nothing exported yet — run export_bedrock / pack_mcaddon</i>';
     }
   } catch(e) {}
 }
 document.getElementById('snip').textContent = SNIPS.http;
+// Convenience: /?token=... pre-fills the field client-side only; the server
+// never reads tokens from URLs (they leak via history/referrers).
 const q = new URLSearchParams(location.search);
 if (q.get('token')) localStorage.setItem(TOKKEY, q.get('token'));
 tokEl().value = localStorage.getItem(TOKKEY) || '';

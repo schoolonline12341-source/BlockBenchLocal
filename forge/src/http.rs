@@ -18,7 +18,6 @@ const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 struct Request {
     method: String,
     path: String,
-    query: BTreeMap<String, String>,
     headers: BTreeMap<String, String>,
     body: Vec<u8>,
 }
@@ -92,11 +91,10 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
     }
     body.truncate(content_length);
 
-    let query = parse_query(raw_query.as_deref().unwrap_or(""));
+    let _ = raw_query; // query strings are not trusted input (no query tokens)
     Ok(Request {
         method,
         path: raw_path,
-        query,
         headers,
         body,
     })
@@ -106,49 +104,6 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|w| w == needle)
-}
-
-fn parse_query(q: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for pair in q.split('&').filter(|s| !s.is_empty()) {
-        let (k, v) = match pair.split_once('=') {
-            Some((k, v)) => (k, v),
-            None => (pair, ""),
-        };
-        map.insert(percent_decode(k), percent_decode(v));
-    }
-    map
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' if i + 2 < bytes.len() => {
-                let hex = &s[i + 1..(i + 3).min(s.len())];
-                if hex.len() == 2 {
-                    if let Ok(v) = u8::from_str_radix(hex, 16) {
-                        out.push(v);
-                        i += 3;
-                        continue;
-                    }
-                }
-                out.push(bytes[i]);
-                i += 1;
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn status_text(code: u16) -> &'static str {
@@ -162,7 +117,9 @@ fn status_text(code: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        421 => "Misdirected Request",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "Status",
     }
 }
@@ -172,16 +129,25 @@ fn write_response(
     code: u16,
     content_type: &str,
     body: &[u8],
+    cors: Option<&str>,
     extra: &[(&str, &str)],
 ) {
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: content-type, x-forge-token, mcp-protocol-version\r\nX-Forge-Version: {}\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Forge-Version: {}\r\n",
         code,
         status_text(code),
         content_type,
         body.len(),
         env!("CARGO_PKG_VERSION"),
     );
+    if let Some(origin) = cors {
+        // Same-origin only: never `*`. Native clients (no Origin header)
+        // get no CORS headers at all — they don't need them.
+        head.push_str(&format!("Access-Control-Allow-Origin: {origin}\r\n"));
+        head.push_str("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
+        head.push_str("Access-Control-Allow-Headers: content-type, x-forge-token, authorization, mcp-protocol-version\r\n");
+        head.push_str("Vary: Origin\r\n");
+    }
     for (k, v) in extra {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -191,8 +157,15 @@ fn write_response(
     let _ = stream.flush();
 }
 
-fn json_response(stream: &mut TcpStream, code: u16, value: &Json) {
-    write_response(stream, code, "application/json; charset=utf-8", value.stringify().as_bytes(), &[]);
+fn json_response(stream: &mut TcpStream, code: u16, value: &Json, cors: Option<&str>) {
+    write_response(
+        stream,
+        code,
+        "application/json; charset=utf-8",
+        value.stringify().as_bytes(),
+        cors,
+        &[],
+    );
 }
 
 fn err_json(msg: impl Into<String>) -> Json {
@@ -203,9 +176,18 @@ fn err_json(msg: impl Into<String>) -> Json {
 }
 
 pub fn serve(ctx: Arc<Ctx>, container: Arc<Container>) -> Result<(), String> {
-    let (host, port) = {
-        let cfg = ctx.config.read().unwrap();
-        (cfg.host.clone(), cfg.port)
+    // P0: HTTP is always authenticated. If no token was configured, generate
+    // one at boot and print it once so the operator/dashboard can use it.
+    let (host, port, generated_token, max_conn) = {
+        let mut cfg = ctx.config.write().unwrap_or_else(|p| p.into_inner());
+        let generated = if cfg.auth_token.is_none() {
+            let t = generate_token();
+            cfg.auth_token = Some(t.clone());
+            Some(t)
+        } else {
+            None
+        };
+        (cfg.host.clone(), cfg.port, generated, cfg.max_connections)
     };
     let listener = TcpListener::bind((host.as_str(), port))
         .map_err(|e| format!("bind {host}:{port}: {e}"))?;
@@ -213,17 +195,49 @@ pub fn serve(ctx: Arc<Ctx>, container: Arc<Container>) -> Result<(), String> {
         .local_addr()
         .map_err(|e| format!("local_addr: {e}"))?;
     eprintln!(
-        "[forge] bedrock-forge {} listening on http://{local}/ (loopback={}, tools={})",
+        "[forge] bedrock-forge {} listening on http://{local}/ (loopback={}, tools={}, auth=token{})",
         env!("CARGO_PKG_VERSION"),
         crate::config::Config::is_loopback_host(&host),
         container.len(),
+        match &generated_token {
+            Some(t) => format!(", generated: {t}"),
+            None => " (FORGE_AUTH_TOKEN/config)".to_string(),
+        },
     );
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                let prev = active.fetch_add(1, Ordering::Relaxed);
+                if prev >= max_conn {
+                    active.fetch_sub(1, Ordering::Relaxed);
+                    // Connection/thread cap: shed load instead of spawning.
+                    std::thread::spawn(move || {
+                        let mut stream = stream;
+                        write_response(
+                            &mut stream,
+                            503,
+                            "application/json; charset=utf-8",
+                            err_json("too many connections").stringify().as_bytes(),
+                            None,
+                            &[],
+                        );
+                    });
+                    continue;
+                }
                 let ctx = Arc::clone(&ctx);
                 let container = Arc::clone(&container);
+                let active = Arc::clone(&active);
                 std::thread::spawn(move || {
+                    struct ConnGuard(Arc<AtomicUsize>);
+                    impl Drop for ConnGuard {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::Relaxed);
+                        }
+                    }
+                    let _guard = ConnGuard(active);
                     let _ = handle_connection(stream, &ctx, &container);
                 });
             }
@@ -233,14 +247,74 @@ pub fn serve(ctx: Arc<Ctx>, container: Arc<Container>) -> Result<(), String> {
     Ok(())
 }
 
+/// Boot-time token for operators who didn't set one: sha256(nanos:pid:addr).
+fn generate_token() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut seed = format!("{nanos}:{}", std::process::id());
+    seed.push_str(&format!("{:p}", &seed));
+    let hex = crate::sha256::sha256_hex(seed.as_bytes());
+    hex[..32].to_string()
+}
+
 fn authorized(ctx: &Ctx, req: &Request) -> bool {
     let cfg = ctx.config.read().unwrap();
     match &cfg.auth_token {
-        None => true,
+        // Fail closed: HTTP without a configured token authorizes nothing.
+        // (`serve` guarantees a token exists — generated if not supplied.)
+        None => false,
         Some(token) => {
-            req.headers.get("x-forge-token") == Some(token)
-                || req.query.get("token").map(String::as_str) == Some(token.as_str())
+            if req.headers.get("x-forge-token").map(String::as_str) == Some(token.as_str()) {
+                return true;
+            }
+            // Standard Authorization header: "Bearer <token>"
+            if let Some(auth) = req.headers.get("authorization") {
+                if let Some(t) = auth.strip_prefix("Bearer ") {
+                    return t == token;
+                }
+            }
+            // Query-string tokens are deliberately NOT accepted: URLs leak
+            // through history, logs and referrers (review P0).
+            false
         }
+    }
+}
+
+/// Host allowlist: loopback binds only answer for loopback Host headers;
+/// a non-loopback bind is an explicit, token-gated opt-in (any Host).
+fn host_allowed(cfg: &crate::config::Config, req: &Request) -> bool {
+    if cfg.loopback() {
+        let host = req
+            .headers
+            .get("host")
+            .map(|h| h.split(':').next().unwrap_or("").to_ascii_lowercase());
+        matches!(host.as_deref(), Some("127.0.0.1") | Some("localhost") | Some("::1"))
+    } else {
+        true
+    }
+}
+
+/// Same-origin policy: no Origin header (curl, stdio MCP relays, native
+/// clients) is fine; a present Origin must equal http(s)://<Host>.
+fn origin_allowed(req: &Request) -> bool {
+    let Some(origin) = req.headers.get("origin") else {
+        return true;
+    };
+    let Some(host) = req.headers.get("host") else {
+        return false;
+    };
+    origin == &format!("http://{host}") || origin == &format!("https://{host}")
+}
+
+/// The Origin value to echo back, when CORS headers should be emitted.
+fn cors_echo(req: &Request) -> Option<String> {
+    let origin = req.headers.get("origin")?;
+    if origin_allowed(req) {
+        Some(origin.clone())
+    } else {
+        None
     }
 }
 
@@ -254,18 +328,43 @@ fn handle_connection(
         Err(e) => {
             // Best effort: nothing sane to send if headers never arrived.
             if !e.contains("closed before headers") {
-                write_response(&mut stream, 400, "text/plain", e.as_bytes(), &[]);
+                write_response(&mut stream, 400, "text/plain", e.as_bytes(), None, &[]);
             }
             return Ok(());
         }
     };
 
-    if req.method == "OPTIONS" {
-        write_response(&mut stream, 204, "text/plain", b"", &[]);
+    let cfg_snapshot = ctx.config.read().unwrap().clone();
+
+    // P0 host gate: a loopback bind only answers loopback Host headers.
+    if !host_allowed(&cfg_snapshot, &req) {
+        write_response(
+            &mut stream,
+            421,
+            "application/json; charset=utf-8",
+            err_json("misdirected: Host header not allowed for this bind").stringify().as_bytes(),
+            None,
+            &[],
+        );
         return Ok(());
     }
 
-    let cfg_snapshot = ctx.config.read().unwrap().clone();
+    // P0 origin gate: a present Origin must be same-origin, else 403.
+    let cors_origin = cors_echo(&req);
+    if req.headers.contains_key("origin") && !origin_allowed(&req) {
+        json_response(
+            &mut stream,
+            403,
+            &err_json("cross-origin requests are not allowed"),
+            None,
+        );
+        return Ok(());
+    }
+
+    if req.method == "OPTIONS" {
+        write_response(&mut stream, 204, "text/plain", b"", cors_origin.as_deref(), &[]);
+        return Ok(());
+    }
 
     // --- MCP transport -------------------------------------------------
     if req.path == "/mcp" {
@@ -278,11 +377,11 @@ fn handle_connection(
                     "protocolVersion",
                     Json::String(mcp::PROTOCOL_VERSION.into()),
                 );
-                json_response(&mut stream, 200, &info);
+                json_response(&mut stream, 200, &info, cors_origin.as_deref());
             }
             "POST" => {
                 if !authorized(ctx, &req) {
-                    json_response(&mut stream, 401, &err_json("invalid or missing x-forge-token"));
+                    json_response(&mut stream, 401, &err_json("invalid or missing x-forge-token"), cors_origin.as_deref());
                     return Ok(());
                 }
                 let msg = match json::parse(&String::from_utf8_lossy(&req.body)) {
@@ -295,16 +394,16 @@ fn handle_connection(
                         err.insert("code", Json::Number(-32700.0));
                         err.insert("message", Json::String(format!("parse error: {e}")));
                         resp.insert("error", err);
-                        json_response(&mut stream, 400, &resp);
+                        json_response(&mut stream, 400, &resp, cors_origin.as_deref());
                         return Ok(());
                     }
                 };
                 match mcp::handle(container, ctx, &msg) {
-                    Some(resp) => json_response(&mut stream, 200, &resp),
-                    None => write_response(&mut stream, 202, "text/plain", b"", &[]),
+                    Some(resp) => json_response(&mut stream, 200, &resp, cors_origin.as_deref()),
+                    None => write_response(&mut stream, 202, "text/plain", b"", cors_origin.as_deref(), &[]),
                 }
             }
-            _ => write_response(&mut stream, 405, "text/plain", b"method not allowed", &[]),
+            _ => write_response(&mut stream, 405, "text/plain", b"method not allowed", cors_origin.as_deref(), &[]),
         }
         return Ok(());
     }
@@ -312,7 +411,7 @@ fn handle_connection(
     if req.method == "GET" {
         match req.path.as_str() {
             "/" => {
-                write_response(&mut stream, 200, "text/html; charset=utf-8", DASHBOARD_HTML.as_bytes(), &[]);
+                write_response(&mut stream, 200, "text/html; charset=utf-8", DASHBOARD_HTML.as_bytes(), cors_origin.as_deref(), &[]);
             }
             "/health" => {
                 let mut o = Json::object();
@@ -322,7 +421,7 @@ fn handle_connection(
                     Json::String(env!("CARGO_PKG_VERSION").into()),
                 );
                 o.insert("uptime_secs", Json::Number(ctx.uptime_secs() as f64));
-                json_response(&mut stream, 200, &o);
+                json_response(&mut stream, 200, &o, cors_origin.as_deref());
             }
             "/status" => {
                 let mut o = Json::object();
@@ -356,17 +455,17 @@ fn handle_connection(
                             .collect(),
                     ),
                 );
-                json_response(&mut stream, 200, &o);
+                json_response(&mut stream, 200, &o, cors_origin.as_deref());
             }
             "/llms.txt" => {
                 let doc = build_llms(ctx, container);
-                write_response(&mut stream, 200, "text/plain; charset=utf-8", doc.as_bytes(), &[]);
+                write_response(&mut stream, 200, "text/plain; charset=utf-8", doc.as_bytes(), cors_origin.as_deref(), &[]);
             }
             "/api/tools" => {
-                json_response(&mut stream, 200, &container.to_list_json(ctx));
+                json_response(&mut stream, 200, &container.to_list_json(ctx), cors_origin.as_deref());
             }
             "/skills" => {
-                json_response(&mut stream, 200, &list_skills(&cfg_snapshot));
+                json_response(&mut stream, 200, &list_skills(&cfg_snapshot), cors_origin.as_deref());
             }
             p if p.starts_with("/skills/") => {
                 let name = &p["/skills/".len()..];
@@ -376,21 +475,22 @@ fn handle_connection(
                         200,
                         "text/plain; charset=utf-8",
                         text.as_bytes(),
+                        cors_origin.as_deref(),
                         &[],
                     ),
-                    Err(e) => json_response(&mut stream, 404, &err_json(e)),
+                    Err(e) => json_response(&mut stream, 404, &err_json(e), cors_origin.as_deref()),
                 }
             }
             "/files" => {
                 if !authorized(ctx, &req) {
-                    json_response(&mut stream, 401, &err_json("invalid or missing x-forge-token"));
+                    json_response(&mut stream, 401, &err_json("invalid or missing x-forge-token"), cors_origin.as_deref());
                     return Ok(());
                 }
-                json_response(&mut stream, 200, &list_export_files(&cfg_snapshot));
+                json_response(&mut stream, 200, &list_export_files(&cfg_snapshot), cors_origin.as_deref());
             }
             p if p.starts_with("/files/") => {
                 if !authorized(ctx, &req) {
-                    json_response(&mut stream, 401, &err_json("invalid or missing x-forge-token"));
+                    json_response(&mut stream, 401, &err_json("invalid or missing x-forge-token"), cors_origin.as_deref());
                     return Ok(());
                 }
                 let rel = &p["/files/".len()..];
@@ -403,20 +503,21 @@ fn handle_connection(
                             200,
                             ctype,
                             &bytes,
+                            cors_origin.as_deref(),
                             &[("Content-Disposition", &disposition)],
                         );
                     }
-                    Err(e) => json_response(&mut stream, 404, &err_json(e)),
+                    Err(e) => json_response(&mut stream, 404, &err_json(e), cors_origin.as_deref()),
                 }
             }
-            _ => json_response(&mut stream, 404, &err_json(format!("not found: {}", req.path))),
+            _ => json_response(&mut stream, 404, &err_json(format!("not found: {}", req.path)), cors_origin.as_deref()),
         }
         return Ok(());
     }
 
     if req.method == "POST" {
         if !authorized(ctx, &req) {
-            json_response(&mut stream, 401, &err_json("invalid or missing x-forge-token"));
+            json_response(&mut stream, 401, &err_json("invalid or missing x-forge-token"), cors_origin.as_deref());
             return Ok(());
         }
         if let Some(name) = req.path.strip_prefix("/api/tools/") {
@@ -426,7 +527,7 @@ fn handle_connection(
                 match json::parse(&String::from_utf8_lossy(&req.body)) {
                     Ok(j) => j,
                     Err(e) => {
-                        json_response(&mut stream, 400, &err_json(format!("invalid JSON body: {e}")));
+                        json_response(&mut stream, 400, &err_json(format!("invalid JSON body: {e}")), cors_origin.as_deref());
                         return Ok(());
                     }
                 }
@@ -438,21 +539,21 @@ fn handle_connection(
                     o.insert("ok", Json::Bool(true));
                     o.insert("tool", Json::String(name.to_string()));
                     o.insert("result", result);
-                    json_response(&mut stream, 200, &o);
+                    json_response(&mut stream, 200, &o, cors_origin.as_deref());
                     Ok(())
                 }
                 Err(e) => {
                     let code = if known { 400 } else { 404 };
-                    json_response(&mut stream, code, &err_json(e));
+                    json_response(&mut stream, code, &err_json(e), cors_origin.as_deref());
                     Ok(())
                 }
             };
         }
-        json_response(&mut stream, 404, &err_json(format!("not found: {}", req.path)));
+        json_response(&mut stream, 404, &err_json(format!("not found: {}", req.path)), cors_origin.as_deref());
         return Ok(());
     }
 
-    write_response(&mut stream, 405, "text/plain", b"method not allowed", &[]);
+    write_response(&mut stream, 405, "text/plain", b"method not allowed", cors_origin.as_deref(), &[]);
     Ok(())
 }
 

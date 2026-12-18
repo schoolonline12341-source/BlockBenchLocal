@@ -55,7 +55,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 
 End-to-end proof (boots a server and exercises **every** tool family):
 ```bash
-bash scripts/test_forge.sh        # 76 assertions, expects ALL GREEN
+bash scripts/test_forge.sh        # 98 assertions, expects ALL GREEN
 ```
 
 ## Server surface (default `127.0.0.1:8000`)
@@ -73,9 +73,18 @@ bash scripts/test_forge.sh        # 76 assertions, expects ALL GREEN
 | `GET /files` · `GET /files/<path>` | download exports from `export_dir` |
 | `OPTIONS *` | CORS preflight (the dashboard is a first-class client) |
 
-Auth: set `auth_token` (config) or `FORGE_AUTH_TOKEN` — then every `POST` and
-`/files` requires `x-forge-token: <token>` (or `?token=`). The dashboard has a
-token field that persists to `localStorage`.
+Auth (P0-hardened): HTTP is **always** authenticated — `serve` uses
+`FORGE_AUTH_TOKEN` / `auth_token`, and generates a random token at boot if none
+is supplied (printed once in the banner). Every `POST` and `/files` requires
+`x-forge-token: <token>` (or `Authorization: Bearer <token>`); **query-string
+tokens are rejected** (URLs leak). Additional control-plane gates: same-origin
+`Origin` policy (no wildcard CORS), loopback binds answer only loopback `Host`
+headers (else 421), non-loopback binds require a token to start at all, and a
+`max_connections` cap (default 64) sheds load with 503. The dashboard token
+field persists to `localStorage`; `/?token=` only pre-fills it client-side.
+Strict deployments: start with `forge.config.strict.json`
+(`FORGE_CONFIG=forge.config.strict.json forge serve`) — shell and all external
+bridges disabled, only native Bedrock tools exposed.
 
 ## Tool catalog (44 tools)
 
@@ -149,6 +158,43 @@ touch globals — they receive the injected `Ctx` (config `RwLock`, session
 container, so enabling/disabling/replacing a tool or swapping a bridge is a
 config edit, not a code change.
 
+## Validation gates (pack contract)
+
+`validate_model` returns three layers:
+
+- `valid` — no hard errors (historical semantics, kept for compatibility),
+- `ready_for_pack` — **no error-severity finding under the active policy**;
+  this is what `pack_mcaddon` enforces (fail-closed, before any bytes are
+  written), and what `model_score`'s main component tracks,
+- `findings[]` — stable rule ids (`dup_uuid`, `orphan_ref`, `zero_volume`,
+  `anim_missing_bone`, `ground_deviation`, `obb_overlap`, `zfight_coplanar`,
+  `non_finite`, `uv_out_of_bounds`, `empty_model`, `anim_pose_overlap`, …)
+  with `error|warning|info` severity + subject + detail,
+- `not_checked[]` — everything deliberately skipped (never silently passed).
+
+Policy args: `ground_policy: grounded|floating` (default grounded — flying
+entities must say so), `allow_obb_overlap` (intentional layered geometry),
+`strict_zfight`, `sample_animations` (pose sampling at key times + midpoints,
+rotation channels, additive-to-rest convention, evidence carries `t=`).
+
+**Research ledger (autoresearch):** `research_append` records
+`candidate_sha256`, `validator_version`, `profile`, `gates{ready_for_pack,
+blocking}` computed from the actual session — and **downgrades `kept` to
+`inconclusive`** unless the gate passes AND the score strictly improved.
+`research_report` flags mixed `validator_version` entries as incomparable.
+
+**Preview honesty:** `render_svg` applies rest-pose element/bone rotations
+(ZYX, same as validation) but returns `visual_status: "not_checked"` — it is a
+structural schematic, never a texture/animation/gameplay pass.
+
+**Locator round-trip:** `kind:"locator"` elements export to Bedrock bone
+`locators` and import back (unit-tested) — attachment points survive
+`.bbmodel → .geo.json → .bbmodel`.
+
+**Cross-pipeline conformance:** `bash scripts/conformance.sh` compiles a pinned
+example with Rust bbtool and feeds the exact output to the independent Python
+`mobkit/validate_bedrock.py` — the two Bedrock pipelines must agree.
+
 ## Security model
 
 - **Path jail** — every read/write resolves through one canonicalizer:
@@ -196,10 +242,11 @@ integrity checker, CRC32 + zlib inflate.
 
 | Layer | Command |
 | --- | --- |
-| Unit (32 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
-| bbtool regression | `cargo test --manifest-path bbtool/Cargo.toml --offline` |
+| Unit (36 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
+| bbtool regression (18 tests) | `cargo test --manifest-path bbtool/Cargo.toml --offline` |
 | bbtool e2e | `bash scripts/verify_bbtool_e2e.sh` |
-| forge e2e (76 asserts) | `bash scripts/test_forge.sh` |
+| Rust↔Python conformance | `bash scripts/conformance.sh` |
+| forge e2e (98 asserts) | `bash scripts/test_forge.sh` |
 
 ## License
 

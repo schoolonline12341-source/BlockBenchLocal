@@ -75,6 +75,9 @@ pub fn register(c: &mut Container) {
                 ("name", p_str("Display name (default: model name)")),
                 ("namespace", p_str("Namespace (default custom)")),
                 ("seed", p_str("UUID seed for deterministic manifests")),
+                ("ground_policy", p_enum(&["grounded", "floating"], "Pack-gate ground policy (default grounded)")),
+                ("allow_obb_overlap", p_bool("Acknowledge intentional overlaps (gate downgrades them to warnings)")),
+                ("strict_zfight", p_bool("Block on coplanar z-fighting")),
             ],
             &[],
         ),
@@ -88,8 +91,16 @@ pub fn register(c: &mut Container) {
     ));
     c.register(tool(
         "validate_model",
-        "Full validation suite (bbtool Model Doctor): 15-axis OBB overlaps, zero-volume cubes, ground contact, coplanar z-fighting, orphan refs, duplicate UUIDs, animation→bone references. Returns `valid` plus errors/warnings.",
-        schema(&[], &[]),
+        "Full validation suite (bbtool Model Doctor) with an explicit pack gate: structured findings with stable rule ids (dup_uuid, orphan_ref, zero_volume, anim_missing_bone, ground_deviation, obb_overlap, zfight_coplanar, non_finite, uv_out_of_bounds, empty_model...), `valid` (hard errors) and `ready_for_pack` (no error-severity finding under the policy). not_checked lists what was deliberately skipped. Args: ground_policy grounded|floating (default grounded), allow_obb_overlap, strict_zfight.",
+        schema(
+            &[
+                ("ground_policy", p_enum(&["grounded", "floating"], "Ground-contact policy (default grounded)")),
+                ("allow_obb_overlap", p_bool("Treat intentional layered/overlapping cubes as warnings")),
+                ("strict_zfight", p_bool("Promote coplanar z-fighting findings to blocking errors")),
+                ("sample_animations", p_bool("Sample animation poses for mid-motion collisions (default true)")),
+            ],
+            &[],
+        ),
         validate_model,
     ));
     c.register(tool(
@@ -174,6 +185,30 @@ fn model_from_geo(doc: &Json, texture: Option<Vec<u8>>) -> Result<BbModel, Strin
             mirror_uv,
             visibility: true,
         });
+
+        if let Some(locators) = b.get("locators").and_then(Json::as_object) {
+            for (lname, lval) in locators {
+                let pos = read_vec3(lval.get("offset"), [0.0; 3]);
+                let uuid =
+                    bbtool::pack::deterministic_uuid(&format!("forge:geo:locator:{name}:{lname}"), 0);
+                elements.push(BbElement {
+                    uuid,
+                    kind: "locator".into(),
+                    name: lname.clone(),
+                    parent_bone: Some(name.clone()),
+                    from: pos,
+                    to: pos,
+                    origin: pos,
+                    rotation: [0.0; 3],
+                    inflate: 0.0,
+                    mirror_uv: false,
+                    box_uv: false,
+                    uv_offset: [0.0, 0.0],
+                    faces: None,
+                    visibility: true,
+                });
+            }
+        }
 
         if let Some(cubes) = b.get("cubes").and_then(Json::as_array) {
             for (ci, c) in cubes.iter().enumerate() {
@@ -574,6 +609,30 @@ fn pack_mcaddon_tool(ctx: &Ctx, args: &Json) -> Result<Json, String> {
         sess.persist(&sess_path)?;
     }
 
+    // PACK GATE (fail closed): validate the exact source under the requested
+    // policy; refuse before any archive bytes are written.
+    let policy = pack_policy_from(args)?;
+    {
+        let text = fs::read_to_string(&sess_path)
+            .map_err(|e| format!("read session {}: {e}", sess_path.display()))?;
+        let model = bbtool::bbmodel::BbModel::parse_str(&text)
+            .map_err(|e| format!("parse session: {e}"))?;
+        let report = bbtool::validate::validate_bbmodel_with_policy(&model, &policy);
+        if !report.ready_for_pack {
+            let blocking: Vec<String> = report
+                .findings
+                .iter()
+                .filter(|f| f.severity == bbtool::validate::Severity::Error)
+                .map(|f| format!("{}({})", f.id, f.subject))
+                .collect();
+            return Err(format!(
+                "pack gate refused: ready_for_pack=false under [{}] — {}; fix the model or pass an explicit policy (ground_policy/allow_obb_overlap/strict_zfight) if the findings are intentional",
+                report.policy,
+                blocking.join(", ")
+            ));
+        }
+    }
+
     let out_path = match opt_str(args, "path") {
         Some(p) => {
             let cfg = ctx.config.read().unwrap().clone();
@@ -583,18 +642,96 @@ fn pack_mcaddon_tool(ctx: &Ctx, args: &Json) -> Result<Json, String> {
     };
 
     let cfg = ctx.config.read().unwrap().clone();
+    if no_clobber && out_path.exists() {
+        return Err(format!(
+            "refusing to overwrite existing {} (no_clobber)",
+            out_path.display()
+        ));
+    }
+
+    // STAGE → CHECK → ATOMIC PUBLISH (plan T4): the final path only ever
+    // appears after the exact emitted archive passes check_pack.
+    // The staging file must still end in .mcaddon so check_path dispatches
+    // to the mcaddon checker; the leading dot keeps it out of listings.
+    let tmp_path = out_path.with_file_name(format!(
+        ".{}.partial.mcaddon",
+        out_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("pack")
+    ));
+    let _ = fs::remove_file(&tmp_path);
     let opts = PackOptions {
         mob_id,
         display_name,
         namespace,
         seed,
-        no_clobber,
+        no_clobber: false, // staging path is ours; final-path clobber checked above
     };
-    let res = pack::pack_mcaddon(&sess_path, &out_path, &opts)?;
+    let res = match pack::pack_mcaddon(&sess_path, &tmp_path, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+    };
+    let post = match check::check_path(&tmp_path) {
+        Ok(rep) => rep,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("post-pack check failed to run: {e}"));
+        }
+    };
+    if !post.ok() {
+        let _ = fs::remove_file(&tmp_path);
+        let reasons: Vec<String> = post
+            .errors
+            .iter()
+            .take(5)
+            .cloned()
+            .chain(post.warnings.iter().take(3).cloned())
+            .collect();
+        return Err(format!(
+            "pack gate refused at stage-check: emitted archive failed check_pack — {}",
+            reasons.join("; ")
+        ));
+    }
+    if let Err(e) = fs::rename(&tmp_path, &out_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "atomic publish {} -> {}: {e}",
+            tmp_path.display(),
+            out_path.display()
+        ));
+    }
     let bytes = fs::read(&out_path).map_err(|e| format!("read {}: {e}", out_path.display()))?;
 
     let mut out = Json::object();
     out.insert("output", Json::String(out_path.display().to_string()));
+    out.insert("staged_checked_published", Json::Bool(true));
+    out.insert(
+        "stage_checks",
+        Json::Number(post.checks_passed as f64),
+    );
+    // Honest reporting: a pack built without a session texture falls back to
+    // a 1x1 PNG — say so loudly instead of implying a real skin.
+    {
+        let has_texture = {
+            let text = fs::read_to_string(&sess_path).unwrap_or_default();
+            bbtool::bbmodel::BbModel::parse_str(&text)
+                .map(|m| !m.textures.is_empty())
+                .unwrap_or(false)
+        };
+        if !has_texture {
+            out.insert("fallback_texture", Json::Bool(true));
+            out.insert(
+                "limitations",
+                Json::Array(vec![Json::String(
+                    "no session texture — pack contains the fallback 1x1 PNG; run texture_generate before shipping".into(),
+                )]),
+            );
+        }
+    }
     out.insert("mob_id", Json::String(res.mob_id));
     out.insert("entity_identifier", Json::String(res.entity_identifier));
     out.insert("rp_uuid", Json::String(res.rp_uuid));
@@ -631,22 +768,52 @@ fn check_pack(ctx: &Ctx, args: &Json) -> Result<Json, String> {
     Ok(out)
 }
 
-fn validate_model(ctx: &Ctx, _args: &Json) -> Result<Json, String> {
+fn validate_model(ctx: &Ctx, args: &Json) -> Result<Json, String> {
+    let policy = pack_policy_from(args)?;
     with_model(ctx, |m| {
-        let report = bbtool::validate::validate_bbmodel(m);
+        let report = bbtool::validate::validate_bbmodel_with_policy(m, &policy);
         let mut out = report.to_json();
         out.insert(
             "evidence",
             Json::Array(vec![Json::String(format!(
-                "checked {} bone(s), {} element(s), {} texture(s), {} animation(s) against Bedrock sanity rules",
+                "checked {} bone(s), {} element(s), {} texture(s), {} animation(s); ready_for_pack={} under [{}]",
                 report.bone_count,
                 report.element_count,
                 report.texture_count,
-                report.animation_count
+                report.animation_count,
+                report.ready_for_pack,
+                report.policy
             ))]),
         );
         Ok(out)
     })
+}
+
+/// Parse pack-policy arguments shared by validate_model / pack_mcaddon.
+fn pack_policy_from(args: &Json) -> Result<bbtool::validate::PackPolicy, String> {
+    use bbtool::validate::{GroundPolicy, PackPolicy};
+    let mut p = PackPolicy::default();
+    if let Some(g) = opt_str(args, "ground_policy") {
+        p.ground = match g.as_str() {
+            "grounded" => GroundPolicy::Grounded,
+            "floating" => GroundPolicy::Floating,
+            other => {
+                return Err(format!(
+                    "ground_policy must be grounded|floating, got {other:?}"
+                ))
+            }
+        };
+    }
+    if let Some(v) = opt_bool(args, "allow_obb_overlap") {
+        p.allow_obb_overlap = v;
+    }
+    if let Some(v) = opt_bool(args, "strict_zfight") {
+        p.strict_zfight = v;
+    }
+    if let Some(v) = opt_bool(args, "sample_animations") {
+        p.sample_animations = v;
+    }
+    Ok(p)
 }
 
 fn compare_models(ctx: &Ctx, args: &Json) -> Result<Json, String> {
@@ -831,5 +998,80 @@ fn jaccard(a: &[&str], b: &[&str]) -> f64 {
         1.0
     } else {
         inter as f64 / union as f64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bbtool::bbmodel::{BbBone, BbElement, BbModel};
+
+    #[test]
+    fn locator_roundtrips_through_bedrock_geo() {
+        let mut m = BbModel {
+            name: "loc".into(),
+            model_format: "bedrock".into(),
+            model_identifier: "geometry.loc".into(),
+            tex_width: 64,
+            tex_height: 64,
+            bones: vec![BbBone {
+                uuid: "b".into(),
+                name: "head".into(),
+                parent: None,
+                origin: [0.0, 8.0, 0.0],
+                rotation: [0.0; 3],
+                mirror_uv: false,
+                visibility: true,
+            }],
+            elements: vec![BbElement {
+                uuid: "e".into(),
+                kind: "cube".into(),
+                name: "skull".into(),
+                parent_bone: Some("head".into()),
+                from: [-2.0, 8.0, -2.0],
+                to: [2.0, 12.0, 2.0],
+                origin: [0.0; 3],
+                rotation: [0.0; 3],
+                inflate: 0.0,
+                mirror_uv: false,
+                box_uv: true,
+                uv_offset: [0.0, 0.0],
+                faces: None,
+                visibility: true,
+            }],
+            textures: vec![],
+            animations: vec![],
+            duplicate_uuids: vec![],
+            orphan_outliner_refs: vec![],
+        };
+        m.elements.push(BbElement {
+            uuid: "l".into(),
+            kind: "locator".into(),
+            name: "mouth".into(),
+            parent_bone: Some("head".into()),
+            from: [0.0, 9.0, -3.0],
+            to: [0.0, 9.0, -3.0],
+            origin: [0.0, 9.0, -3.0],
+            rotation: [0.0; 3],
+            inflate: 0.0,
+            mirror_uv: false,
+            box_uv: false,
+            uv_offset: [0.0, 0.0],
+            faces: None,
+            visibility: true,
+        });
+
+        let geo = bbtool::geo::build_geo_json(&m);
+        let back = model_from_geo(&geo, None).expect("parse back");
+        let loc = back
+            .elements
+            .iter()
+            .find(|e| e.kind == "locator")
+            .expect("locator survives export");
+        assert_eq!(loc.name, "mouth");
+        assert_eq!(loc.parent_bone.as_deref(), Some("head"));
+        assert_eq!(loc.from, [0.0, 9.0, -3.0]);
+        // cube still present
+        assert!(back.elements.iter().any(|e| e.kind == "cube"));
     }
 }

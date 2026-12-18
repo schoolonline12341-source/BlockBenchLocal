@@ -34,7 +34,9 @@ keyframe_set   {"animation":"idle","bone":"head","channel":"rotation",
 
 ## Step 3 — CHECK (never trust, verify)
 ```
-validate_model     {}                                  # hard gate: valid==true
+validate_model     {}                                  # hard gate: ready_for_pack==true
+                   # (findings carry stable rule ids; pass ground_policy/
+                   #  allow_obb_overlap only when the spec says so)
 compare_models     {"a":"examples/forest_fox.bbmodel",
                     "b":"output/forge/forest_fox.bbmodel"}   # similarity 0..1
 render_svg         {"view":"iso"}                      # look at it
@@ -71,7 +73,11 @@ Rules:
   ground contact + z-fight + sane bounds).
 - **Keep-or-discard honestly.** A change that doesn't raise the score (or
   clear a specific validation error) is `discarded` — revert it. The ledger
-  is append-only; don't rewrite history.
+  is append-only; don't rewrite history. The tool **enforces** this: `kept`
+  is downgraded to `inconclusive` unless `ready_for_pack` passed AND the
+  score strictly improved; every entry stores `candidate_sha256`,
+  `validator_version`, `profile` and `gates` so deltas are comparable only
+  across the same fixture/version/profile.
 - **Timebox.** ~5 minutes per experiment. Wake-up reading = `research_report`.
 - **This playbook is the `program.md`.** You edit *this file* to change how
   the research org behaves; the agent edits the *model*. Keep it lean.

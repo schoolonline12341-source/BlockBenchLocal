@@ -186,6 +186,29 @@ pub fn build_geo_json(model: &BbModel) -> Json {
         if !cubes_json.is_empty() {
             b.insert("cubes", Json::Array(cubes_json));
         }
+
+        // First-class locators (plan T5): attachment points ride along with
+        // the bone. `offset` carries the locator position (our round-trip
+        // convention — see forge/skills/bedrock-entity-authoring notes).
+        let mut locators_json = Json::object();
+        for el in &model.elements {
+            if !el.visibility || el.kind != "locator" {
+                continue;
+            }
+            if el.parent_bone.as_deref() == Some(bone.name.as_str()) {
+                let mut loc = Json::object();
+                loc.insert(
+                    "offset",
+                    vec3_json([el.from[0], el.from[1], el.from[2]]),
+                );
+                locators_json.insert(el.name.clone(), loc);
+            }
+        }
+        if let Json::Object(map) = &locators_json {
+            if !map.is_empty() {
+                b.insert("locators", locators_json);
+            }
+        }
         bones_json.push(b);
     }
 

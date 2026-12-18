@@ -37,7 +37,7 @@ expect_eq() {
   if [ "${2:-}" = "$3" ]; then ok "$1"; else bad "$1 (got '${2:-<empty>}', want '$3')"; fi
 }
 
-t() { curl -s --max-time 60 -X POST "$BASE/api/tools/$1" -H 'content-type: application/json' -d "$2"; }
+t() { curl -s --max-time 60 -X POST "$BASE/api/tools/$1" -H 'content-type: application/json' -H "x-forge-token: $E2E_TOKEN" -d "$2"; }
 
 echo "== bedrock-forge e2e (port ${PORT}) =="
 
@@ -49,7 +49,8 @@ fi
 
 # --- boot ----------------------------------------------------------------
 LOG="$(mktemp -t forge-e2e.XXXXXX.log)"
-FORGE_PORT="$PORT" "$BIN" serve >"$LOG" 2>&1 &
+E2E_TOKEN="e2e-forge-token"
+FORGE_PORT="$PORT" FORGE_AUTH_TOKEN="$E2E_TOKEN" "$BIN" serve >"$LOG" 2>&1 &
 SRV=$!
 trap 'kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null' EXIT
 for _ in $(seq 1 100); do
@@ -89,9 +90,11 @@ check "keyframe_set t0"          "$(t keyframe_set '{"animation":"idle","bone":"
 check "keyframe_set t1"          "$(t keyframe_set '{"animation":"idle","bone":"head","channel":"rotation","time":1,"value":[0,15,0]}' | jq -r .ok)"
 check "anim_list clips==1"       "$(t anim_list '{}' | jq -r 'select(.result.count==1) | .ok')"
 check "validate_model valid"     "$(t validate_model '{}' | jq -r '.result.valid')"
+check "golem ready_for_pack"    "$(t validate_model '{}' | jq -r '.result.ready_for_pack')"
 SCORE=$(t model_score '{}' | jq -r '.result.score // 0')
 check "model_score >= 0.7 (${SCORE})" "$(python3 -c "import sys; print('true' if float('${SCORE:-0}')>=0.7 else 'false')")"
 check "render_svg iso"           "$(t render_svg '{"view":"iso"}' | jq -r '.result.svg' | grep -c '<svg')"
+expect_eq "render visual_status not_checked" "$(t render_svg '{"view":"iso"}' | jq -r '.result.visual_status')" "not_checked"
 expect_eq "model_info grounded"  "$(t model_info '{}' | jq -r .result.grounded_at_y0)" "true"
 
 # --- export ladder -------------------------------------------------------
@@ -102,9 +105,10 @@ GEO=$(ls -t "$ROOT"/output/forge/*_bedrock/*.geo.json 2>/dev/null | head -1)
 expect_eq "geo.json 1.12.0"      "$(jq -r '.format_version' "$GEO" 2>/dev/null)" "1.12.0"
 MCADDON=$(t pack_mcaddon '{"namespace":"e2e"}' | jq -r .result.output)
 check "pack_mcaddon"             "$([ -f "${MCADDON:-/nope}" ] && echo true)"
+check "pack staged+checked"       "$(t pack_mcaddon '{"namespace":"e2e","path":"output/forge/e2e_staged.mcaddon"}' | jq -r '.result.staged_checked_published')"
 expect_eq "check_pack ok"        "$(t check_pack "{\"path\":\"$MCADDON\"}" | jq -r .result.ok)" "true"
-check "files listing"            "$(curl -s "$BASE/files" | jq '.files | length')"
-expect_eq "download mcaddon"     "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/files/$(basename "$MCADDON")")" "200"
+check "files listing"            "$(curl -s -H "x-forge-token: $E2E_TOKEN" "$BASE/files" | jq '.files | length')"
+expect_eq "download mcaddon"     "$(curl -s -o /dev/null -w '%{http_code}' -H "x-forge-token: $E2E_TOKEN" "$BASE/files/$(basename "$MCADDON")")" "200"
 
 # --- study loop: import + compare roundtrip ------------------------------
 check "import_bbmodel fox bones" "$(t import_bbmodel '{"path":"examples/forest_fox.bbmodel"}' | jq -r '.result.session.bones')"
@@ -116,6 +120,8 @@ check "compare verdict ready"    "$(t compare_models '{"a":"examples/forest_fox.
 check "validate imported fox"    "$(t validate_model '{}' | jq -r .result.valid)"
 check "research_append kept"     "$(t research_append '{"hypothesis":"baseline build scores high","action":"full build ladder","before":0.5,"after":0.9,"verdict":"kept","notes":"e2e"}' | jq -r '.result.appended')"
 check "research_report >= 1"     "$(t research_report '{}' | jq -r '.result.experiments')"
+expect_eq "kept w/o improvement downgraded" "$(t research_append '{"hypothesis":"false claim","before":0.9,"after":0.4,"verdict":"kept"}' | jq -r '.result.verdict')" "inconclusive"
+check "ledger carries fingerprint" "$(t research_append '{"hypothesis":"fp check","before":0.1,"after":0.2,"verdict":"kept"}' | jq -r '.result.verdict')"
 check "import_geo bones"         "$(t import_geo "{\"path\":\"$GEO\"}" | jq -r '.result.model.bones')"
 
 # --- fs / shell / skills -------------------------------------------------
@@ -136,6 +142,14 @@ check "status tool"              "$(t status '{}' | jq -r .result.ok)"
 check "audit_tail traces"        "$(t audit_tail '{"limit":10}' | jq -r '.result.summary.total')"
 check "audit on /status"         "$(curl -s $BASE/status | jq -r '.audit.total')"
 
+# --- T1: HTTP control plane hardening ------------------------------------
+expect_eq "no-token POST -> 401"  "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/tools/status" -H 'content-type: application/json' -d '{}')" "401"
+expect_eq "query token -> 401"    "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/tools/status?token=$E2E_TOKEN" -H 'content-type: application/json' -d '{}')" "401"
+expect_eq "evil Origin -> 403"    "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/tools/status" -H "x-forge-token: $E2E_TOKEN" -H 'origin: https://evil.example' -H 'content-type: application/json' -d '{}')" "403"
+expect_eq "spoofed Host -> 421"   "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/health" -H 'host: evil.example')" "421"
+expect_eq "files need token"      "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/files")" "401"
+expect_eq "own Origin accepted"   "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/tools/status" -H "x-forge-token: $E2E_TOKEN" -H "origin: http://127.0.0.1:$PORT" -H 'content-type: application/json' -d '{}')" "200"
+
 # --- sandbox escapes must be refused -------------------------------------
 refused "jail: /etc/passwd"     "$(t fs_read '{"path":"/etc/passwd"}' | jq -r .ok)"
 refused "jail: ../ escape"      "$(t fs_read '{"path":"../outside.txt"}' | jq -r .ok)"
@@ -149,18 +163,47 @@ check "bb_call create_project"   "$(t bb_call '{"tool":"create_project","args":"
 check "disabled bridge refused"  "$(t bridge_call '{"bridge":"rea","args":[]}' | jq -r '.error' | grep -c 'disabled')"
 
 # --- MCP transport -------------------------------------------------------
-MCP() { curl -s --max-time 60 -X POST "$BASE/mcp" -H 'content-type: application/json' -d "$1"; }
+MCP() { curl -s --max-time 60 -X POST "$BASE/mcp" -H 'content-type: application/json' -H "x-forge-token: $E2E_TOKEN" -d "$1"; }
 expect_eq "mcp initialize"       "$(MCP '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' | jq -r .result.serverInfo.name)" "bedrock-forge"
 check "mcp tools/list >= 35"     "$(MCP '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | jq -r '.result.tools | length')"
 MCP_CALL=$(MCP '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"model_info","arguments":{}}}')
 expect_eq "mcp tools/call ok"    "$(echo "$MCP_CALL" | jq -r '.result.isError')" "false"
 check "mcp tools/call content"   "$(echo "$MCP_CALL" | jq -r '.result.content[0].text' | grep -c 'model_name')"
 expect_eq "mcp unknown method"   "$(MCP '{"jsonrpc":"2.0","id":4,"method":"nope/x"}' | jq -r '.error.code')" "-32601"
-expect_eq "mcp notification 202" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/mcp" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}')" "202"
+expect_eq "mcp notification 202" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/mcp" -H 'content-type: application/json' -H "x-forge-token: $E2E_TOKEN" -d '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}')" "202"
 
 # --- CLI surface ---------------------------------------------------------
 check "cli tools catalog"        "$("$BIN" tools | jq -r '.count')"
 check "cli call bone_list"       "$("$BIN" call bone_list '{}' | jq -r '.count')"
+
+# --- T2: policy-aware pack gate ------------------------------------------
+t model_create '{"name":"probe_float"}' >/dev/null
+t bone_add '{"name":"root","origin":[0,0,0]}' >/dev/null
+t cube_add '{"name":"body","parent":"root","from":[0,10,0],"to":[4,14,4]}' >/dev/null
+check "floating default blocked"   "$(t validate_model '{}' | jq -r 'select(.result.ready_for_pack==false) | .ok')"
+check "floating policy accepts"    "$(t validate_model '{"ground_policy":"floating"}' | jq -r 'select(.result.ready_for_pack==true) | .ok')"
+check "pack gate refuses floating" "$(t pack_mcaddon '{"namespace":"e2e"}' | jq -r '.error' | grep -c 'pack gate refused')"
+t model_create '{"name":"probe_overlap"}' >/dev/null
+t bone_add '{"name":"root","origin":[0,0,0]}' >/dev/null
+t cube_add '{"name":"a","parent":"root","from":[0,0,0],"to":[4,4,4]}' >/dev/null
+t cube_add '{"name":"b","parent":"root","from":[2,0,0],"to":[6,4,4]}' >/dev/null
+check "overlap default blocked"    "$(t validate_model '{}' | jq -r 'select(.result.ready_for_pack==false) | .ok')"
+check "overlap allow passes"       "$(t validate_model '{"allow_obb_overlap":true}' | jq -r 'select(.result.ready_for_pack==true) | .ok')"
+check "findings carry rule ids"    "$(t validate_model '{}' | jq -r '[.result.findings[]? | select(.id=="obb_overlap" and .severity=="error")] | length')"
+check "not_checked is honest"      "$(t validate_model '{}' | jq -r '.result.not_checked | length')"
+
+# --- T3: animation-pose sampling ----------------------------------------
+t model_create '{"name":"probe_pose"}' >/dev/null
+t bone_add '{"name":"root","origin":[0,0,0]}' >/dev/null
+t bone_add '{"name":"arm_b","parent":"root","origin":[4,2,0]}' >/dev/null
+t cube_add '{"name":"body","parent":"root","from":[0,0,0],"to":[3,4,2]}' >/dev/null
+t cube_add '{"name":"arm","parent":"arm_b","from":[5,0,0],"to":[6,4,2]}' >/dev/null
+t anim_create '{"name":"swing","length":1}' >/dev/null
+t keyframe_set '{"animation":"swing","bone":"arm_b","channel":"rotation","time":1,"value":[0,0,-90]}' >/dev/null
+check "rest pose safe (sampling off)" "$(t validate_model '{"sample_animations":false}' | jq -r 'select(.result.ready_for_pack==true) | .ok')"
+check "pose collision detected"      "$(t validate_model '{}' | jq -r 'select(.result.ready_for_pack==false) | .ok')"
+check "pose evidence has time"       "$(t validate_model '{}' | jq -r '[.result.findings[]? | select(.id=="anim_pose_overlap" and (.detail|test("t=")))] | length')"
+check "pose samples reported"        "$(t validate_model '{}' | jq -r '.result.pose_samples_checked')"
 
 # --- summary -------------------------------------------------------------
 echo
