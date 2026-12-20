@@ -55,7 +55,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 
 End-to-end proof (boots a server and exercises **every** tool family):
 ```bash
-bash scripts/test_forge.sh        # 106 assertions, expects ALL GREEN
+bash scripts/test_forge.sh        # 110 assertions, expects ALL GREEN
 ```
 
 ## Server surface (default `127.0.0.1:8000`)
@@ -170,14 +170,16 @@ config edit, not a code change.
   written), and what `model_score`'s main component tracks,
 - `findings[]` — stable rule ids (`dup_uuid`, `orphan_ref`, `zero_volume`,
   `anim_missing_bone`, `ground_deviation`, `obb_overlap`, `zfight_coplanar`,
-  `non_finite`, `uv_out_of_bounds`, `empty_model`, `anim_pose_overlap`, …)
+  `non_finite`, `uv_out_of_bounds`, `uv_overlap`, `empty_model`,
+  `anim_pose_overlap`, …)
   with `error|warning|info` severity + subject + detail,
 - `not_checked[]` — everything deliberately skipped (never silently passed).
 
 Policy args: `ground_policy: grounded|floating` (default grounded — flying
 entities must say so), `allow_obb_overlap` (intentional layered geometry),
 `strict_zfight`, `sample_animations` (pose sampling at key times + midpoints,
-rotation channels, additive-to-rest convention, evidence carries `t=`).
+rotation + position channels, additive-to-rest convention, evidence carries `t=`;
+  `strict_uv_overlap` promotes pairwise UV overlap to blocking).
 
 **Research ledger (autoresearch):** `research_append` records
 `candidate_sha256`, `validator_version`, `profile`, `gates{ready_for_pack,
@@ -207,6 +209,8 @@ link-local/metadata IPs always denied, `allow`/`deny` host lists,
 system `curl` only performs sockets/TLS, and redirect targets are re-checked
 against the same policy. Response JSON carries `status`, `headers`, `body`,
 `truncated`, `elapsed_ms` and an honest `limitations` list (DNS-level SSRF
+not_checked). `"extract":"text"` gives browser-use-style readable content
+(scripts/styles/tags stripped, entities decoded — no JS, so SPA content stays
 not_checked).
 
 Headless CLI verbs (no server required):
@@ -270,11 +274,11 @@ integrity checker, CRC32 + zlib inflate.
 
 | Layer | Command |
 | --- | --- |
-| Unit (43 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
+| Unit (45 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
 | bbtool regression (18 tests) | `cargo test --manifest-path bbtool/Cargo.toml --offline` |
 | bbtool e2e | `bash scripts/verify_bbtool_e2e.sh` |
 | Rust↔Python conformance | `bash scripts/conformance.sh` |
-| forge e2e (106 asserts) | `bash scripts/test_forge.sh` |
+| forge e2e (110 asserts) | `bash scripts/test_forge.sh` |
 
 ## License
 

@@ -113,8 +113,10 @@ pub struct PackPolicy {
     pub strict_zfight: bool,
     pub require_anim_bones: bool,
     pub require_uv_in_bounds: bool,
-    /// Sample animation poses (rotation channels) for mid-motion collisions.
+    /// Sample animation poses (rotation + position channels) for mid-motion collisions.
     pub sample_animations: bool,
+    /// Promote pairwise UV-rectangle overlap findings to blocking errors.
+    pub strict_uv_overlap: bool,
 }
 
 impl Default for PackPolicy {
@@ -126,6 +128,7 @@ impl Default for PackPolicy {
             require_anim_bones: true,
             require_uv_in_bounds: true,
             sample_animations: true,
+            strict_uv_overlap: false,
         }
     }
 }
@@ -133,13 +136,14 @@ impl Default for PackPolicy {
 impl PackPolicy {
     pub fn describe(&self) -> String {
         format!(
-            "ground={:?},allow_obb_overlap={},strict_zfight={},require_anim_bones={},require_uv_in_bounds={},sample_animations={}",
+            "ground={:?},allow_obb_overlap={},strict_zfight={},require_anim_bones={},require_uv_in_bounds={},sample_animations={},strict_uv_overlap={}",
             self.ground,
             self.allow_obb_overlap,
             self.strict_zfight,
             self.require_anim_bones,
             self.require_uv_in_bounds,
-            self.sample_animations
+            self.sample_animations,
+            self.strict_uv_overlap
         )
     }
 }
@@ -481,7 +485,7 @@ pub fn validate_bbmodel_with_policy(model: &BbModel, policy: &PackPolicy) -> Val
             let mut key_times: Vec<f64> = Vec::new();
             for kfs in anim.bones.values() {
                 for k in kfs {
-                    if k.channel == "rotation" {
+                    if k.channel == "rotation" || k.channel == "position" {
                         key_times.push(k.time);
                     }
                 }
@@ -506,11 +510,21 @@ pub fn validate_bbmodel_with_policy(model: &BbModel, policy: &PackPolicy) -> Val
                         }
                     }
                 }
+                let mut anim_pos: BTreeMap<String, Vec3> = BTreeMap::new();
+                for (bone_name, kfs) in &anim.bones {
+                    let pos_keys: Vec<&crate::bbmodel::BbKeyframe> =
+                        kfs.iter().filter(|k| k.channel == "position").collect();
+                    if let Some(delta) = interp_rotation(&pos_keys, t) {
+                        if bone_map.contains_key(bone_name.as_str()) {
+                            anim_pos.insert(bone_name.clone(), delta);
+                        }
+                    }
+                }
                 let pose_obbs: Vec<(&BbElement, Obb3)> = model
                     .elements
                     .iter()
                     .filter(|e| e.visibility && e.kind != "locator")
-                    .map(|e| (e, element_world_obb_ex(e, &bone_map, &anim_rot)))
+                    .map(|e| (e, element_world_obb_ex(e, &bone_map, &anim_rot, &anim_pos)))
                     .collect();
                 for i in 0..pose_obbs.len() {
                     for j in (i + 1)..pose_obbs.len() {
@@ -789,6 +803,89 @@ pub fn validate_bbmodel_with_policy(model: &BbModel, policy: &PackPolicy) -> Val
         }
     }
 
+    // Pairwise UV-rectangle overlap (box-UV layout + per-face rects).
+    // Touching edges are fine (zero-area); positive-area overlap bleeds.
+    {
+        let mut rects: Vec<(String, [f64; 4])> = Vec::new();
+        for e in &model.elements {
+            if !e.visibility || e.kind != "cube" {
+                continue;
+            }
+            if e.box_uv {
+                for (face, r) in box_uv_faces(e) {
+                    let rect = [
+                        r[0].min(r[2]),
+                        r[1].min(r[3]),
+                        r[0].max(r[2]),
+                        r[1].max(r[3]),
+                    ];
+                    rects.push((format!("{}:{face}", e.name), rect));
+                }
+            } else if let Some(map) = e.faces.as_ref().and_then(|f| f.as_object()) {
+                for (face, val) in map {
+                    let Some(fo) = val.as_object() else { continue };
+                    let Some(uv) = fo.get("uv").and_then(Json::as_array) else { continue };
+                    if uv.len() != 2 {
+                        continue;
+                    }
+                    let u = uv[0].as_f64().unwrap_or(f64::NAN);
+                    let v = uv[1].as_f64().unwrap_or(f64::NAN);
+                    let (sw, sh) = match fo.get("uv_size").and_then(Json::as_array) {
+                        Some(sz) if sz.len() == 2 => (
+                            sz[0].as_f64().unwrap_or(0.0),
+                            sz[1].as_f64().unwrap_or(0.0),
+                        ),
+                        _ => (0.0, 0.0),
+                    };
+                    if !u.is_finite() || !v.is_finite() {
+                        continue;
+                    }
+                    rects.push((
+                        format!("{}:{face}", e.name),
+                        [
+                            u.min(u + sw),
+                            v.min(v + sh),
+                            u.max(u + sw),
+                            v.max(v + sh),
+                        ],
+                    ));
+                }
+            }
+        }
+        let mut overlaps = Vec::new();
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let (na, ra) = &rects[i];
+                let (nb, rb) = &rects[j];
+                let ox = ra[2].min(rb[2]) - ra[0].max(rb[0]);
+                let oy = ra[3].min(rb[3]) - ra[1].max(rb[1]);
+                if ox > 0.01 && oy > 0.01 {
+                    overlaps.push(format!("{na}↔{nb} ({ox:.1}x{oy:.1}px)"));
+                }
+            }
+        }
+        if !overlaps.is_empty() {
+            let shown: Vec<String> = overlaps.iter().take(8).cloned().collect();
+            let extra = if overlaps.len() > 8 {
+                format!(" +{} more", overlaps.len() - 8)
+            } else {
+                String::new()
+            };
+            findings.push(Finding::new(
+                "uv_overlap",
+                if policy.strict_uv_overlap {
+                    Severity::Error
+                } else {
+                    Severity::Warning
+                },
+                shown.join(","),
+                format!(
+                    "positive-area UV rectangles overlap in texture space (bleeds in-game){extra}"
+                ),
+            ));
+        }
+    }
+
     if model.elements.iter().all(|e| e.kind == "locator" || !e.visibility) {
         findings.push(Finding::new(
             "empty_model",
@@ -800,10 +897,9 @@ pub fn validate_bbmodel_with_policy(model: &BbModel, policy: &PackPolicy) -> Val
 
     let ready_for_pack = !findings.iter().any(|f| f.severity == Severity::Error) && errors.is_empty();
     let not_checked = vec![
-        "uv_overlap: pairwise UV rectangle overlap not checked (run uv_pack + render_svg)".to_string(),
         if policy.sample_animations {
             format!(
-                "pose sampling ({} time-sample(s)): rotation channels only, linear interp, additive-to-rest convention — position channels, easing curves and interpolation modes beyond linear not_checked",
+                "pose sampling ({} time-sample(s)): rotation + position channels, linear interp, additive-to-rest convention — easing curves, interpolation modes beyond linear (e.g. catmullrom) and root motion not_checked",
                 pose_samples_checked
             )
         } else {
@@ -900,14 +996,16 @@ fn mat_mul(a: &[Vec3; 3], b: &[Vec3; 3]) -> [Vec3; 3] {
 }
 
 fn element_world_obb(el: &BbElement, bone_map: &BTreeMap<&str, &BbBone>) -> Obb3 {
-    element_world_obb_ex(el, bone_map, &BTreeMap::new())
+    element_world_obb_ex(el, bone_map, &BTreeMap::new(), &BTreeMap::new())
 }
 
-/// `anim_rot` overrides bone rest rotations (total = rest + sampled delta).
+/// `anim_rot` overrides bone rest rotations (total = rest + sampled delta);
+/// `anim_pos` adds bone-local position deltas (relative-to-rest convention).
 fn element_world_obb_ex(
     el: &BbElement,
     bone_map: &BTreeMap<&str, &BbBone>,
     anim_rot: &BTreeMap<String, Vec3>,
+    anim_pos: &BTreeMap<String, Vec3>,
 ) -> Obb3 {
     let inf = el.inflate;
     let min = [
@@ -950,6 +1048,11 @@ fn element_world_obb_ex(
                 center = add(bone.origin, mat_vec(&brot, sub(center, bone.origin)));
                 axes = mat_mul(&brot, &axes);
             }
+            if let Some(delta) = anim_pos.get(bname) {
+                // Position channel: bone-local offset applied after this bone's
+                // rotation, before ancestor rotations (relative-to-rest).
+                center = add(center, *delta);
+            }
             cur = bone.parent.as_deref();
         } else {
             break;
@@ -957,6 +1060,26 @@ fn element_world_obb_ex(
     }
 
     Obb3 { center, axes, half }
+}
+
+/// Box-UV face rectangles (Blockbench layout — same formulas as
+/// forge/src/uvx.rs::default_faces). Rect = [x1,y1,x2,y2].
+fn box_uv_faces(el: &BbElement) -> Vec<(&'static str, [f64; 4])> {
+    let r = |v: f64| (v.abs().round() as i64).max(1) as f64;
+    let (w, h, d) = (
+        r(el.to[0] - el.from[0]),
+        r(el.to[1] - el.from[1]),
+        r(el.to[2] - el.from[2]),
+    );
+    let (u0, v0) = (el.uv_offset[0], el.uv_offset[1]);
+    vec![
+        ("north", [u0 + d, v0 + d, u0 + d + w, v0 + d + h]),
+        ("east", [u0, v0 + d, u0 + d, v0 + d + h]),
+        ("south", [u0 + d * 2.0 + w, v0 + d, u0 + d * 2.0 + w * 2.0, v0 + d + h]),
+        ("west", [u0 + d + w, v0 + d, u0 + d * 2.0 + w, v0 + d + h]),
+        ("up", [u0 + d, v0, u0 + d + w, v0 + d]),
+        ("down", [u0 + d + w, v0, u0 + d + 2.0 * w, v0 + d]),
+    ]
 }
 
 fn obb_corners(obb: &Obb3) -> [Vec3; 8] {
@@ -1243,7 +1366,7 @@ mod tests {
 
     #[test]
     fn pose_sampling_catches_mid_anim_collision() {
-        use crate::bbmodel::{BbAnimation, BbKeyframe, BbModel};
+        use crate::bbmodel::{BbAnimation, BbKeyframe};
         use std::collections::BTreeMap;
         // rest pose: body x0..3, arm x5..6 — a safe gap; both grounded.
         let body = cube("body", [0.0, 0.0, 0.0], [3.0, 4.0, 2.0]);
@@ -1295,6 +1418,115 @@ mod tests {
             .find(|f| f.id == "anim_pose_overlap")
             .unwrap_or_else(|| panic!("pose overlap missed; findings: {:?}", r.findings));
         assert!(hit.detail.contains("t="), "evidence must carry time: {}", hit.detail);
+        assert!(!r.ready_for_pack);
+    }
+
+    #[test]
+    fn uv_overlap_warned_by_default_strict_blocks() {
+        // two grounded, non-touching cubes sharing the same box-UV offset
+        let a = cube("a", [0.0, 0.0, 0.0], [2.0, 4.0, 2.0]);
+        let b = cube("b", [4.0, 0.0, 0.0], [6.0, 4.0, 2.0]);
+        let m = model(vec![a, b]);
+
+        let r = validate_bbmodel(&m);
+        let f = r
+            .findings
+            .iter()
+            .find(|f| f.id == "uv_overlap")
+            .unwrap_or_else(|| panic!("overlap must be found: {:?}", r.findings));
+        assert!(matches!(f.severity, Severity::Warning), "default must warn");
+        assert!(r.ready_for_pack, "warning must not block: {:?}", r.findings);
+
+        // offset moved apart → clean
+        let mut b2 = cube("b", [4.0, 0.0, 0.0], [6.0, 4.0, 2.0]);
+        b2.uv_offset = [16.0, 0.0];
+        let r2 = validate_bbmodel(&model(vec![cube("a", [0.0, 0.0, 0.0], [2.0, 4.0, 2.0]), b2]));
+        assert!(
+            !r2.findings.iter().any(|f| f.id == "uv_overlap"),
+            "disjoint UVs must be clean: {:?}",
+            r2.findings
+        );
+
+        // strict policy promotes to error → blocks ready_for_pack
+        let r3 = validate_bbmodel_with_policy(
+            &m,
+            &PackPolicy {
+                strict_uv_overlap: true,
+                ..PackPolicy::default()
+            },
+        );
+        assert!(!r3.ready_for_pack);
+        assert!(r3
+            .findings
+            .iter()
+            .any(|f| f.id == "uv_overlap" && matches!(f.severity, Severity::Error)));
+    }
+
+    #[test]
+    fn pose_position_channel_collision() {
+        use crate::bbmodel::{BbAnimation, BbKeyframe};
+        use std::collections::BTreeMap;
+        // rest: body x0..3, arm x5..6 (safe gap). Position keyframes slide
+        // the arm -3 on X at t=1 → penetrates the body mid-animation.
+        let body = cube("body", [0.0, 0.0, 0.0], [3.0, 4.0, 2.0]);
+        let mut arm = cube("arm", [5.0, 0.0, 0.0], [6.0, 4.0, 2.0]);
+        arm.parent_bone = Some("arm_b".into());
+        let mut m = model(vec![body, arm]);
+        m.bones.push(crate::bbmodel::BbBone {
+            uuid: "b2".into(),
+            name: "arm_b".into(),
+            parent: Some("root".into()),
+            origin: [4.0, 2.0, 0.0],
+            rotation: [0.0; 3],
+            mirror_uv: false,
+            visibility: true,
+        });
+        m.animations.push(BbAnimation {
+            name: "animation.t.slide".into(),
+            loop_mode: "loop".into(),
+            length: 1.0,
+            bones: BTreeMap::from([(
+                "arm_b".to_string(),
+                vec![
+                    BbKeyframe {
+                        channel: "position".into(),
+                        time: 0.0,
+                        values: [
+                            Json::Number(0.0),
+                            Json::Number(0.0),
+                            Json::Number(0.0),
+                        ],
+                    },
+                    BbKeyframe {
+                        channel: "position".into(),
+                        time: 1.0,
+                        values: [
+                            Json::Number(-3.0),
+                            Json::Number(0.0),
+                            Json::Number(0.0),
+                        ],
+                    },
+                ],
+            )]),
+        });
+
+        let rest = validate_bbmodel_with_policy(
+            &m,
+            &PackPolicy {
+                sample_animations: false,
+                ..PackPolicy::default()
+            },
+        );
+        assert!(rest.ready_for_pack, "rest pose must be safe: {:?}", rest.findings);
+
+        let r = validate_bbmodel(&m);
+        assert!(r.pose_samples_checked > 0);
+        let hit = r
+            .findings
+            .iter()
+            .find(|f| f.id == "anim_pose_overlap")
+            .unwrap_or_else(|| panic!("position-slide collision missed: {:?}", r.findings));
+        assert!(hit.detail.contains("t="), "time evidence: {}", hit.detail);
         assert!(!r.ready_for_pack);
     }
 }

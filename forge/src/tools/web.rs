@@ -48,6 +48,13 @@ pub fn register(c: &mut Container) {
                 ),
                 ("headers", headers_schema()),
                 ("body", p_str("Raw request body for POST/PUT/PATCH (sent on stdin to curl)")),
+                (
+                    "extract",
+                    p_enum(
+                        &["raw", "text"],
+                        "raw = body as-is (default); text = readable text extraction from HTML (scripts/styles/tags stripped, entities decoded)",
+                    ),
+                ),
                 ("max_bytes", p_int("Cap on response body bytes (clamped to web.max_bytes)")),
                 ("timeout_ms", p_int("Per-request timeout in ms (clamped to web.timeout_ms)")),
             ],
@@ -441,10 +448,19 @@ pub fn web_fetch(ctx: &Ctx, args: &Json) -> Result<Json, String> {
     cleanup(&hdr_path, &body_path);
     let truncated = raw_body.len() > max_bytes;
     let kept: Vec<u8> = raw_body.iter().copied().take(max_bytes).collect();
-    let (body_text, utf8_lossy) = match std::str::from_utf8(&kept) {
+    let (mut body_text, utf8_lossy) = match std::str::from_utf8(&kept) {
         Ok(t) => (t.to_string(), false),
         Err(_) => (String::from_utf8_lossy(&kept).into_owned(), true),
     };
+    let extract = opt_str(args, "extract").unwrap_or_else(|| "raw".into());
+    let extract = match extract.as_str() {
+        "raw" => "raw",
+        "text" => "text",
+        other => return Err(format!("extract {other:?} not allowed (raw|text)")),
+    };
+    if extract == "text" {
+        body_text = html_to_text(&body_text);
+    }
 
     let mut out = Json::object();
     out.insert("ok", Json::Bool(true));
@@ -459,6 +475,7 @@ pub fn web_fetch(ctx: &Ctx, args: &Json) -> Result<Json, String> {
     out.insert("truncated", Json::Bool(truncated));
     out.insert("utf8_lossy", Json::Bool(utf8_lossy));
     out.insert("body", Json::String(body_text));
+    out.insert("extract", Json::String(extract.to_string()));
     out.insert("headers", headers_json);
     out.insert("elapsed_ms", Json::Number(elapsed_ms as f64));
     out.insert(
@@ -472,9 +489,117 @@ pub fn web_fetch(ctx: &Ctx, args: &Json) -> Result<Json, String> {
             Json::String(format!(
                 "body capped at {max_bytes} bytes (truncated={truncated}); binary bodies are lossy-decoded — use curl externally for full binaries"
             )),
+            Json::String(
+                "extract=text is tag-stripping only: no JS execution, so SPA-rendered content is not_checked (browser-use territory)"
+                    .into(),
+            ),
         ]),
     );
     Ok(out)
+}
+
+/// Browser-use-inspired readable-content extraction: strip scripts/styles/
+/// comments/tags, decode common entities, collapse whitespace. Pure Rust,
+/// deterministic — no JS execution (honest: SPA-rendered content not_checked).
+pub fn html_to_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let b = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0usize;
+    let mut skip: Option<&str> = None; // inside <script>… / <style>…
+    let mut last_space = true;
+
+    let plausible = |t: &str| -> bool {
+        let t = t.strip_prefix('/').unwrap_or(t);
+        t.chars()
+            .next()
+            .map(|c| c.is_ascii_alphabetic() || c == '!')
+            .unwrap_or(false)
+    };
+    let push = |c: char, out: &mut String, last: &mut bool| {
+        if c.is_whitespace() {
+            if !*last {
+                out.push(' ');
+                *last = true;
+            }
+        } else {
+            out.push(c);
+            *last = false;
+        }
+    };
+
+    while i < b.len() {
+        if b[i] == b'<' {
+            let Some(close_rel) = lower[i..].find('>') else {
+                // unclosed '<' at EOF: emit rest as text
+                for c in html[i..].chars() {
+                    push(c, &mut out, &mut last_space);
+                }
+                break;
+            };
+            let tag = &lower[i + 1..i + close_rel];
+            if !plausible(tag) {
+                // literal '<' in prose, not a tag
+                push('<', &mut out, &mut last_space);
+                i += 1;
+                continue;
+            }
+            let name = tag.trim_start_matches('/').split([' ', '\t', '\n', '\r', '>']).next().unwrap_or("");
+            if let Some(s) = skip {
+                if tag.starts_with('/') && name == s {
+                    skip = None;
+                }
+                i += close_rel + 1;
+                continue;
+            }
+            if !tag.starts_with('/') && matches!(name, "script" | "style" | "noscript" | "template") {
+                skip = Some(name);
+                i += close_rel + 1;
+                continue;
+            }
+            if matches!(
+                name,
+                "p" | "div" | "br" | "li" | "tr" | "ul" | "ol" | "section" | "article"
+                    | "header" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                    | "pre" | "blockquote" | "table" | "thead" | "tbody" | "main" | "nav"
+                    | "hr" | "figcaption"
+            ) && !last_space
+            {
+                out.push('\n');
+                last_space = true;
+            }
+            i += close_rel + 1;
+            continue;
+        }
+        let end = lower[i..].find('<').map(|p| i + p).unwrap_or(b.len());
+        if skip.is_none() {
+            for c in html[i..end].chars() {
+                push(c, &mut out, &mut last_space);
+            }
+        }
+        i = end;
+    }
+
+    // Single-pass entity decode; &amp; LAST so `&amp;lt;` stays `&lt;`.
+    for (from, to) in [
+        ("&nbsp;", " "),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&apos;", "'"),
+        ("&#x27;", "'"),
+        ("&amp;", "&"),
+    ] {
+        if out.contains(from) {
+            out = out.replace(from, to);
+        }
+    }
+    out.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn sanitize_header(k: &str, v: &str) -> Result<(), String> {
@@ -555,6 +680,34 @@ mod tests {
         web.deny = vec!["internal.corp".into()];
         assert!(check_url("http://internal.corp/", &web).is_err());
         assert!(check_url("http://other.corp/", &web).is_ok());
+    }
+
+    #[test]
+    fn html_extract_strips_noise_keeps_content() {
+        let html = r#"<!doctype html><html><head><title>Bedrock docs</title>
+            <style>body{color:red}</style>
+            <script>alert("x")</script></head>
+            <body><h1>Entity Format</h1><p>Cubes use <b>box UV</b>.</p>
+            <p>Second &amp; last &lt;para&gt;</p>
+            <ul><li>one</li><li>two</li></ul></body></html>"#;
+        let text = html_to_text(html);
+        assert!(text.contains("Bedrock docs"), "{text}");
+        assert!(text.contains("Entity Format"), "{text}");
+        assert!(text.contains("box UV"), "{text}");
+        assert!(text.contains("Second & last <para>"), "entity decode: {text}");
+        assert!(text.contains("one"), "{text}");
+        assert!(!text.contains("alert"), "script must be stripped: {text}");
+        assert!(!text.contains("color:red"), "style must be stripped: {text}");
+        for tag in ["<body", "<h1", "<ul", "<li", "<b>", "</b>", "<!doctype"] {
+            assert!(!text.contains(tag), "tag {tag:?} must be gone: {text}");
+        }
+    }
+
+    #[test]
+    fn html_extract_handles_angle_brackets_in_prose() {
+        let text = html_to_text("<p>use x &lt; y and a &lt; b in code</p>");
+        assert!(text.contains("x < y"), "{text}");
+        assert!(text.contains("a < b"), "{text}");
     }
 
     #[test]

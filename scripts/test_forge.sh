@@ -205,6 +205,16 @@ check "pose collision detected"      "$(t validate_model '{}' | jq -r 'select(.r
 check "pose evidence has time"       "$(t validate_model '{}' | jq -r '[.result.findings[]? | select(.id=="anim_pose_overlap" and (.detail|test("t=")))] | length')"
 check "pose samples reported"        "$(t validate_model '{}' | jq -r '.result.pose_samples_checked')"
 
+# --- Quality pass: UV overlap + readable-text extraction ---------------
+t model_create '{"name":"probe_uv"}' >/dev/null
+t bone_add '{"name":"root","origin":[0,0,0]}' >/dev/null
+t cube_add '{"name":"a","parent":"root","from":[0,0,0],"to":[2,4,2]}' >/dev/null
+t cube_add '{"name":"b","parent":"root","from":[4,0,0],"to":[6,4,2]}' >/dev/null
+check "uv_overlap found"          "$(t validate_model '{}' | jq -r '[.result.findings[]? | select(.id=="uv_overlap" and .severity=="warning")] | length')"
+check "uv_overlap warns only"     "$(t validate_model '{}' | jq -r 'select(.result.ready_for_pack==true) | .ok')"
+check "strict_uv_overlap blocks"  "$(t validate_model '{"strict_uv_overlap":true}' | jq -r 'select(.result.ready_for_pack==false) | .ok')"
+check "web_fetch extract=text"    "$(t web_fetch "{\"url\":\"http://127.0.0.1:${PORT}/\",\"extract\":\"text\"}" | jq -r 'select(.result.extract=="text" and ((.result.body|contains("<script"))|not) and (.result.body|test("Forge|Bedrock"))) | .ok')"
+
 # --- CLI-Anything integration: web_fetch + headless CLI verbs -----------
 expect_eq "cli tools catalog=45"    "$($BIN tools | jq -r '.count')" "45"
 check "cli forge call works"        "$($BIN call status '{}' | jq -r '.host')"

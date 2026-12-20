@@ -78,6 +78,8 @@ pub fn register(c: &mut Container) {
                 ("ground_policy", p_enum(&["grounded", "floating"], "Pack-gate ground policy (default grounded)")),
                 ("allow_obb_overlap", p_bool("Acknowledge intentional overlaps (gate downgrades them to warnings)")),
                 ("strict_zfight", p_bool("Block on coplanar z-fighting")),
+                ("sample_animations", p_bool("Sample animation poses at the pack gate (default true)")),
+                ("strict_uv_overlap", p_bool("Block on pairwise UV-rectangle overlap")),
             ],
             &[],
         ),
@@ -91,13 +93,14 @@ pub fn register(c: &mut Container) {
     ));
     c.register(tool(
         "validate_model",
-        "Full validation suite (bbtool Model Doctor) with an explicit pack gate: structured findings with stable rule ids (dup_uuid, orphan_ref, zero_volume, anim_missing_bone, ground_deviation, obb_overlap, zfight_coplanar, non_finite, uv_out_of_bounds, empty_model...), `valid` (hard errors) and `ready_for_pack` (no error-severity finding under the policy). not_checked lists what was deliberately skipped. Args: ground_policy grounded|floating (default grounded), allow_obb_overlap, strict_zfight.",
+        "Full validation suite (bbtool Model Doctor) with an explicit pack gate: structured findings with stable rule ids (dup_uuid, orphan_ref, zero_volume, anim_missing_bone, ground_deviation, obb_overlap, zfight_coplanar, non_finite, uv_out_of_bounds, uv_overlap, anim_pose_overlap, empty_model...), `valid` (hard errors) and `ready_for_pack` (no error-severity finding under the policy). not_checked lists what was deliberately skipped. Args: ground_policy grounded|floating (default grounded), allow_obb_overlap, strict_zfight.",
         schema(
             &[
                 ("ground_policy", p_enum(&["grounded", "floating"], "Ground-contact policy (default grounded)")),
                 ("allow_obb_overlap", p_bool("Treat intentional layered/overlapping cubes as warnings")),
                 ("strict_zfight", p_bool("Promote coplanar z-fighting findings to blocking errors")),
                 ("sample_animations", p_bool("Sample animation poses for mid-motion collisions (default true)")),
+                ("strict_uv_overlap", p_bool("Promote pairwise UV-rectangle overlap findings to blocking errors")),
             ],
             &[],
         ),
@@ -626,7 +629,7 @@ fn pack_mcaddon_tool(ctx: &Ctx, args: &Json) -> Result<Json, String> {
                 .map(|f| format!("{}({})", f.id, f.subject))
                 .collect();
             return Err(format!(
-                "pack gate refused: ready_for_pack=false under [{}] — {}; fix the model or pass an explicit policy (ground_policy/allow_obb_overlap/strict_zfight) if the findings are intentional",
+                "pack gate refused: ready_for_pack=false under [{}] — {}; fix the model or pass an explicit policy (ground_policy/allow_obb_overlap/strict_zfight/strict_uv_overlap) if the findings are intentional",
                 report.policy,
                 blocking.join(", ")
             ));
@@ -812,6 +815,9 @@ fn pack_policy_from(args: &Json) -> Result<bbtool::validate::PackPolicy, String>
     }
     if let Some(v) = opt_bool(args, "sample_animations") {
         p.sample_animations = v;
+    }
+    if let Some(v) = opt_bool(args, "strict_uv_overlap") {
+        p.strict_uv_overlap = v;
     }
     Ok(p)
 }
