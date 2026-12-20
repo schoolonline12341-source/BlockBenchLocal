@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::bbmodel::{BbBone, BbElement, BbModel, Vec3};
+use crate::bbmodel::{BbBone, BbElement, BbKeyframe, BbModel, Vec3};
 use crate::json::Json;
 
 #[derive(Clone, Debug)]
@@ -387,6 +387,57 @@ fn pose_sample_times(kfs_all: &[f64], length: f64) -> Vec<f64> {
     } else {
         with_mid
     }
+}
+
+
+fn kfs_values(kf: &BbKeyframe) -> [Json; 3] {
+    kf.values.clone()
+}
+
+/// Left/right mate name for twinning detection ("arm_left" -> "arm_right",
+/// "leg_l" -> "leg_r", "LeftArm" -> "RightArm"), None if not a side name.
+fn symmetric_mate(name: &str) -> Option<String> {
+    if let Some(idx) = name.find("left") {
+        return Some(format!("{}right{}", &name[..idx], &name[idx + 4..]));
+    }
+    if let Some(idx) = name.find("Left") {
+        return Some(format!("{}Right{}", &name[..idx], &name[idx + 4..]));
+    }
+    if let Some(idx) = name.find("right") {
+        return Some(format!("{}left{}", &name[..idx], &name[idx + 5..]));
+    }
+    if let Some(idx) = name.find("Right") {
+        return Some(format!("{}Left{}", &name[..idx], &name[idx + 5..]));
+    }
+    // token l/r: "_l" at end or "_l_" between separators
+    let bytes = name.as_bytes();
+    for i in 0..bytes.len() {
+        if (bytes[i] == b'l' || bytes[i] == b'L')
+            && (i == 0 || bytes[i - 1] == b'_' || bytes[i - 1] == b'-' || bytes[i - 1] == b'.')
+            && (i + 1 == bytes.len()
+                || bytes[i + 1] == b'_'
+                || bytes[i + 1] == b'-'
+                || bytes[i + 1] == b'.')
+        {
+            let mut out = name.to_string();
+            let rep = if bytes[i] == b'l' { b'r' } else { b'R' };
+            out.replace_range(i..i + 1, &(rep as char).to_string());
+            return Some(out);
+        }
+        if (bytes[i] == b'r' || bytes[i] == b'R')
+            && (i == 0 || bytes[i - 1] == b'_' || bytes[i - 1] == b'-' || bytes[i - 1] == b'.')
+            && (i + 1 == bytes.len()
+                || bytes[i + 1] == b'_'
+                || bytes[i + 1] == b'-'
+                || bytes[i + 1] == b'.')
+        {
+            let mut out = name.to_string();
+            let rep = if bytes[i] == b'r' { b'l' } else { b'L' };
+            out.replace_range(i..i + 1, &(rep as char).to_string());
+            return Some(out);
+        }
+    }
+    None
 }
 
 pub fn validate_bbmodel(model: &BbModel) -> ValidationReport {
@@ -1040,6 +1091,309 @@ pub fn validate_bbmodel_with_policy(model: &BbModel, policy: &PackPolicy) -> Val
         }
     }
 
+    // ---- animation anti-stiffness audit (clean-room ports of the
+    // audit_blockbench_anim checks from kltyton's animation skill; no code
+    // copied — thresholds and semantics re-derived) ----
+    {
+        const FPS: f64 = 20.0;
+        let frame_dt = 1.0 / FPS;
+        let dead_hold_sec = 4.0 * frame_dt; // >=4 frames of identical values
+        let is_part = |name: &str, parts: &[&str]| -> bool {
+            let lname = name.to_ascii_lowercase();
+            lname
+                .split(|c: char| c == '_' || c == '-' || c == '.')
+                .any(|p| parts.contains(&p))
+        };
+        let core_parts = ["body", "torso", "chest", "waist", "pelvis", "spine", "head", "neck"];
+        let anchor_parts = ["foot", "feet", "leg", "toe", "ankle", "sole", "root"];
+        let num = |j: &Json| j.as_f64();
+        let is_molang = |v: &[Json; 3]| v.iter().any(|j| matches!(j, Json::String(_)));
+        let vec_close = |a: &[Json; 3], b: &[Json; 3], eps: f64| -> bool {
+            for j in 0..3 {
+                let (Some(x), Some(y)) = (num(&a[j]), num(&b[j])) else {
+                    return false;
+                };
+                if (x - y).abs() > eps {
+                    return false;
+                }
+            }
+            true
+        };
+        let vec_f = |v: &[Json; 3]| -> Option<[f64; 3]> {
+            Some([num(&v[0])?, num(&v[1])?, num(&v[2])?])
+        };
+
+        for anim in &model.animations {
+            let mut multi_kf = 0usize;
+            let mut pure_linear = 0usize;
+            let mut seam_report: Vec<String> = Vec::new();
+
+            // per-bone, per-channel checks
+            for (bone, kfs) in &anim.bones {
+                let mut by_ch: BTreeMap<&str, Vec<&BbKeyframe>> = BTreeMap::new();
+                for kf in kfs {
+                    by_ch.entry(kf.channel.as_str()).or_default().push(kf);
+                }
+                for (ch, mut list) in by_ch {
+                    list.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+                    if list.is_empty() {
+                        continue;
+                    }
+                    let molang_any = list.iter().any(|k| is_molang(&k.values));
+
+                    // molang + spline conflict (runtime hazard)
+                    for kf in &list {
+                        if is_molang(&kfs_values(kf))
+                            && matches!(kf.interpolation.as_str(), "catmullrom" | "bezier")
+                        {
+                            findings.push(Finding::new(
+                                "anim_molang_curve",
+                                Severity::Error,
+                                format!("{}:{bone}:{ch}@{:.2}s", anim.name, kf.time),
+                                "Molang expression with spline interpolation — runtime conflict/baking hazard".to_string(),
+                            ));
+                        }
+                        if kf.interpolation == "bezier" {
+                            findings.push(Finding::new(
+                                "anim_bezier_export",
+                                Severity::Warning,
+                                format!("{}:{bone}:{ch}@{:.2}s", anim.name, kf.time),
+                                "bezier keyframes degrade to linear on vanilla Bedrock 1.8.0 — approximate with sparse+dense keys".to_string(),
+                            ));
+                        }
+                    }
+
+                    if list.len() >= 2 {
+                        multi_kf += 1;
+                        let all_linear = list[..list.len() - 1]
+                            .iter()
+                            .all(|k| k.interpolation == "linear");
+                        if all_linear && !molang_any {
+                            pure_linear += 1;
+                        }
+                    }
+
+                    // loop seam mismatch (loop contract pop)
+                    if anim.loop_mode == "loop"
+                        && anim.length > 0.0
+                        && list.len() >= 2
+                        && !molang_any
+                    {
+                        let first = list[0];
+                        let last = list[list.len() - 1];
+                        if first.time.abs() < 1e-3
+                            && (last.time - anim.length).abs() < 1e-3
+                            && !vec_close(&first.values, &last.values, 0.05)
+                        {
+                            seam_report.push(format!("{bone}:{ch}"));
+                            findings.push(Finding::new(
+                                "anim_loop_seam",
+                                Severity::Error,
+                                format!("{}:{bone}:{ch}", anim.name),
+                                format!(
+                                    "loop seam mismatch: t=0 vs t={:.2}s values differ — will pop on loop",
+                                    anim.length
+                                ),
+                            ));
+                        }
+                    }
+
+                    // dead hold: identical values across >=4 frames on non-anchor bones
+                    if !is_part(bone, &anchor_parts) && list.len() >= 2 && !molang_any {
+                        for w in list.windows(2) {
+                            let dt = w[1].time - w[0].time;
+                            if dt >= dead_hold_sec - 1e-6
+                                && vec_close(&w[0].values, &w[1].values, 1e-3)
+                            {
+                                let is_scale_zero = ch == "scale"
+                                    && vec_f(&w[0].values)
+                                        .map(|v| v.iter().all(|x| x.abs() < 1e-4))
+                                        .unwrap_or(false);
+                                if !is_scale_zero {
+                                    findings.push(Finding::new(
+                                        "anim_dead_hold",
+                                        Severity::Warning,
+                                        format!("{}:{bone}:{ch}", anim.name),
+                                        format!(
+                                            "identical values held {dt:.2}s ({:.2}s->{:.2}s) — add moving-hold micro-trend, not a 3D statue freeze",
+                                            w[0].time, w[1].time
+                                        ),
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    // catmullrom across a flat hold bordered by motion (spline bulge)
+                    if ch != "scale" && list.len() >= 3 && !molang_any {
+                        for i in 0..list.len() - 1 {
+                            if list[i].interpolation != "catmullrom" {
+                                continue;
+                            }
+                            if vec_close(&list[i].values, &list[i + 1].values, 1e-3) {
+                                let prev_diff = i > 0
+                                    && !vec_close(&list[i - 1].values, &list[i].values, 1e-3);
+                                let next_diff = i + 2 < list.len()
+                                    && !vec_close(&list[i + 1].values, &list[i + 2].values, 1e-3);
+                                if prev_diff || next_diff {
+                                    findings.push(Finding::new(
+                                        "anim_catmull_plateau",
+                                        Severity::Warning,
+                                        format!("{}:{bone}:{ch}", anim.name),
+                                        format!(
+                                            "catmullrom across flat hold ({:.2}s->{:.2}s) bordered by motion — spline will bulge; add guard keys or use linear",
+                                            list[i].time, list[i + 1].time
+                                        ),
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    // scale visibility swap without step interpolation
+                    if ch == "scale" && list.len() >= 2 && !molang_any {
+                        for w in list.windows(2) {
+                            let (Some(a), Some(b)) = (vec_f(&w[0].values), vec_f(&w[1].values))
+                            else {
+                                continue;
+                            };
+                            let m1 = a.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+                            let m2 = b.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+                            let dt = w[1].time - w[0].time;
+                            if ((m1 < 0.01 && m2 >= 0.5) || (m2 < 0.01 && m1 >= 0.5))
+                                && w[0].interpolation != "step"
+                                && dt > frame_dt * 1.1
+                            {
+                                findings.push(Finding::new(
+                                    "anim_scale_swap",
+                                    Severity::Error,
+                                    format!("{}:{bone}", anim.name),
+                                    format!(
+                                        "scale {m1:.2}<->{m2:.2} over {dt:.2}s with '{}' — visibility swaps must use step interpolation",
+                                        w[0].interpolation
+                                    ),
+                                ));
+                                break;
+                            }
+                        }
+                    }
+
+                    // single-axis core bone rotation (robotic flat torso)
+                    if ch == "rotation"
+                        && is_part(bone, &core_parts)
+                        && list.len() >= 3
+                        && !molang_any
+                    {
+                        let mut active = 0usize;
+                        for ax in 0..3 {
+                            let vals: Vec<f64> = list
+                                .iter()
+                                .filter_map(|k| vec_f(&k.values).map(|v| v[ax]))
+                                .collect();
+                            if !vals.is_empty() {
+                                let lo = vals.iter().cloned().fold(f64::INFINITY, f64::min);
+                                let hi = vals.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                                if (hi - lo) > 0.5 {
+                                    active += 1;
+                                }
+                            }
+                        }
+                        if active == 1 {
+                            findings.push(Finding::new(
+                                "anim_single_axis_core",
+                                Severity::Warning,
+                                format!("{}:{bone}", anim.name),
+                                "core bone rotation animates only 1 Euler axis — add subtle secondary pitch/yaw/roll to cure stiffness"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+
+                    // over-keyframed dense channel (>=8 keys, >=70% gaps <=1 frame)
+                    if list.len() >= 8 {
+                        let dense = list
+                            .windows(2)
+                            .filter(|w| (w[1].time - w[0].time) <= frame_dt * 1.15)
+                            .count();
+                        if dense * 10 >= (list.len() - 1) * 7 {
+                            findings.push(Finding::new(
+                                "anim_dense_keys",
+                                Severity::Warning,
+                                format!("{}:{bone}:{ch}", anim.name),
+                                format!(
+                                    "{} keys with {dense}/{} gaps <=1 frame — prune non-extreme keys so spacing stays editable",
+                                    list.len(),
+                                    list.len() - 1
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            // linear overuse at animation level (robotic constant-speed drift)
+            if multi_kf >= 3 && pure_linear * 4 >= multi_kf * 3 {
+                findings.push(Finding::new(
+                    "anim_linear_overuse",
+                    Severity::Warning,
+                    anim.name.clone(),
+                    format!(
+                        "{pure_linear}/{multi_kf} animated channels are pure linear — use step for blocking, catmullrom for organic motion"
+                    ),
+                ));
+            }
+            let _ = &seam_report; // details already pushed per channel
+
+            // twinning: symmetric left/right pairs sharing rotation timestamps
+            let bone_names: Vec<&String> = anim.bones.keys().collect();
+            let mut seen_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+            for b in &bone_names {
+                let cand = symmetric_mate(b);
+                if let Some(mate) = cand {
+                    if !anim.bones.contains_key(&mate) {
+                        continue;
+                    }
+                    let key = if b.as_str() < mate.as_str() {
+                        ((*b).clone(), mate.clone())
+                    } else {
+                        (mate.clone(), (*b).clone())
+                    };
+                    if !seen_pairs.insert(key) {
+                        continue;
+                    }
+                    let lrot: Vec<&BbKeyframe> = anim.bones[*b]
+                        .iter()
+                        .filter(|k| k.channel == "rotation")
+                        .collect();
+                    let rrot: Vec<&BbKeyframe> = anim.bones[&mate]
+                        .iter()
+                        .filter(|k| k.channel == "rotation")
+                        .collect();
+                    if lrot.len() >= 3 && rrot.len() >= 3 {
+                        let lt: BTreeSet<i64> =
+                            lrot.iter().map(|k| (k.time * 1000.0).round() as i64).collect();
+                        let rt: BTreeSet<i64> =
+                            rrot.iter().map(|k| (k.time * 1000.0).round() as i64).collect();
+                        let common = lt.intersection(&rt).count();
+                        let denom = lt.len().max(rt.len());
+                        if denom > 0 && common * 100 >= denom * 85 {
+                            findings.push(Finding::new(
+                                "anim_twinned_sync",
+                                Severity::Warning,
+                                format!("{}:{b}<->{mate}", anim.name),
+                                format!(
+                                    "symmetric pair shares {common}/{denom} identical rotation timestamps — stagger one side 0.08-0.12s unless symmetry is deliberate"
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if model.elements.iter().all(|e| e.kind == "locator" || !e.visibility) {
         findings.push(Finding::new(
             "empty_model",
@@ -1445,6 +1799,153 @@ mod tests {
         assert!(!r.not_checked.is_empty(), "must state what was not checked");
     }
 
+    fn anim_model(
+        anim: crate::bbmodel::BbAnimation,
+        extra_bones: &[&str],
+    ) -> crate::bbmodel::BbModel {
+        use crate::bbmodel::BbBone;
+        let mut m = model(vec![cube("body", [0.0, 0.0, 0.0], [4.0, 4.0, 4.0])]);
+        for (i, name) in extra_bones.iter().enumerate() {
+            m.bones.push(BbBone {
+                uuid: format!("bx{i}"),
+                name: (*name).into(),
+                parent: Some("root".into()),
+                origin: [0.0; 3],
+                rotation: [0.0; 3],
+                mirror_uv: false,
+                visibility: true,
+            });
+        }
+        m.animations.push(anim);
+        m
+    }
+
+    fn kf(channel: &str, time: f64, v: [f64; 3], interp: &str) -> crate::bbmodel::BbKeyframe {
+        crate::bbmodel::BbKeyframe {
+            channel: channel.into(),
+            time,
+            values: [
+                Json::Number(v[0]),
+                Json::Number(v[1]),
+                Json::Number(v[2]),
+            ],
+            interpolation: interp.into(),
+        }
+    }
+
+    #[test]
+    fn anim_loop_seam_blocks_pack() {
+        use crate::bbmodel::BbAnimation;
+        use std::collections::BTreeMap;
+        let anim = BbAnimation {
+            name: "animation.t.walk".into(),
+            loop_mode: "loop".into(),
+            length: 1.0,
+            bones: BTreeMap::from([(
+                "root".to_string(),
+                vec![
+                    kf("rotation", 0.0, [0.0, 0.0, 0.0], "linear"),
+                    kf("rotation", 1.0, [10.0, 0.0, 0.0], "linear"),
+                ],
+            )]),
+        };
+        let m = anim_model(anim, &[]);
+        let r = validate_bbmodel(&m);
+        assert!(has_finding(&r, "anim_loop_seam", Severity::Error), "findings: {:?}", r.findings);
+        assert!(!r.ready_for_pack, "loop seam pop must block pack");
+    }
+
+    #[test]
+    fn anim_antistiffness_checks_warn_not_block() {
+        use crate::bbmodel::BbAnimation;
+        use std::collections::BTreeMap;
+        // body: dead hold (t0==t0.2) + single-axis rotation
+        // arm_left/arm_right: identical rotation timestamps (twinning)
+        // tail: 8 keys, gaps <= 1 frame (dense)
+        // all linear, 4 multi-key channels -> linear overuse
+        let anim = BbAnimation {
+            name: "animation.t.idle".into(),
+            loop_mode: "once".into(),
+            length: 1.0,
+            bones: BTreeMap::from([
+                (
+                    "body".to_string(),
+                    vec![
+                        kf("rotation", 0.0, [0.0, 0.0, 0.0], "linear"),
+                        kf("rotation", 0.2, [0.0, 0.0, 0.0], "linear"),
+                        kf("rotation", 1.0, [10.0, 0.0, 0.0], "linear"),
+                    ],
+                ),
+                (
+                    "arm_left".to_string(),
+                    vec![
+                        kf("rotation", 0.0, [0.0, 0.0, 30.0], "linear"),
+                        kf("rotation", 0.5, [0.0, 0.0, -30.0], "linear"),
+                        kf("rotation", 1.0, [0.0, 0.0, 30.0], "linear"),
+                    ],
+                ),
+                (
+                    "arm_right".to_string(),
+                    vec![
+                        kf("rotation", 0.0, [0.0, 0.0, -30.0], "linear"),
+                        kf("rotation", 0.5, [0.0, 0.0, 30.0], "linear"),
+                        kf("rotation", 1.0, [0.0, 0.0, -30.0], "linear"),
+                    ],
+                ),
+                (
+                    "tail".to_string(),
+                    (0..8)
+                        .map(|i| kf("position", i as f64 * 0.05, [i as f64, 0.0, 0.0], "linear"))
+                        .collect(),
+                ),
+            ]),
+        };
+        let m = anim_model(anim, &["body", "arm_left", "arm_right", "tail"]);
+        let r = validate_bbmodel(&m);
+        for id in [
+            "anim_dead_hold",
+            "anim_single_axis_core",
+            "anim_twinned_sync",
+            "anim_dense_keys",
+            "anim_linear_overuse",
+        ] {
+            assert!(
+                r.findings.iter().any(|f| f.id == id && f.severity == Severity::Warning),
+                "missing warning {id}: {:?}",
+                r.findings
+            );
+        }
+        assert!(r.ready_for_pack, "anti-stiffness findings are warnings by default: {:?}", r.findings);
+    }
+
+    #[test]
+    fn anim_scale_swap_molang_and_bezier() {
+        use crate::bbmodel::{BbAnimation, BbKeyframe};
+        use std::collections::BTreeMap;
+        let mut molang = kf("rotation", 0.5, [0.0, 0.0, 0.0], "catmullrom");
+        molang.values[0] = Json::String("q.anim_time * 10".into());
+        let anim = BbAnimation {
+            name: "animation.t.swap".into(),
+            loop_mode: "once".into(),
+            length: 1.0,
+            bones: BTreeMap::from([(
+                "gear".to_string(),
+                vec![
+                    kf("scale", 0.0, [1.0, 1.0, 1.0], "linear"),
+                    kf("scale", 0.5, [0.0, 0.0, 0.0], "linear"),
+                    kf("rotation", 0.0, [0.0, 0.0, 0.0], "bezier"),
+                    molang,
+                ],
+            )]),
+        };
+        let m = anim_model(anim, &["gear"]);
+        let r = validate_bbmodel(&m);
+        assert!(has_finding(&r, "anim_scale_swap", Severity::Error), "findings: {:?}", r.findings);
+        assert!(has_finding(&r, "anim_molang_curve", Severity::Error), "findings: {:?}", r.findings);
+        assert!(r.findings.iter().any(|f| f.id == "anim_bezier_export" && f.severity == Severity::Warning), "findings: {:?}", r.findings);
+        assert!(!r.ready_for_pack, "scale swap + molang curve are errors");
+    }
+
     #[test]
     fn dup_bone_name_blocks_pack() {
         let mut m = model(vec![cube("body", [0.0, 0.0, 0.0], [4.0, 4.0, 4.0])]);
@@ -1609,6 +2110,7 @@ mod tests {
                         Json::Number(0.0),
                         Json::Number(-90.0),
                     ],
+                    interpolation: "linear".into(),
                 }],
             )]),
         });
@@ -1680,6 +2182,8 @@ mod tests {
         use std::collections::BTreeMap;
         // rest: body x0..3, arm x5..6 (safe gap). Position keyframes slide
         // the arm -3 on X at t=1 → penetrates the body mid-animation.
+        // loop_mode "once": a loop would legitimately fail anim_loop_seam
+        // (t=0 and t=1 values differ) — this fixture is a one-shot slide.
         let body = cube("body", [0.0, 0.0, 0.0], [3.0, 4.0, 2.0]);
         let mut arm = cube("arm", [5.0, 0.0, 0.0], [6.0, 4.0, 2.0]);
         arm.parent_bone = Some("arm_b".into());
@@ -1695,7 +2199,7 @@ mod tests {
         });
         m.animations.push(BbAnimation {
             name: "animation.t.slide".into(),
-            loop_mode: "loop".into(),
+            loop_mode: "once".into(),
             length: 1.0,
             bones: BTreeMap::from([(
                 "arm_b".to_string(),
@@ -1708,6 +2212,7 @@ mod tests {
                             Json::Number(0.0),
                             Json::Number(0.0),
                         ],
+                        interpolation: "linear".into(),
                     },
                     BbKeyframe {
                         channel: "position".into(),
@@ -1717,6 +2222,7 @@ mod tests {
                             Json::Number(0.0),
                             Json::Number(0.0),
                         ],
+                        interpolation: "linear".into(),
                     },
                 ],
             )]),

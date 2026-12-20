@@ -69,6 +69,8 @@ check "skill document"           "$(curl -s "$BASE/skills/bedrock-entity-authori
 expect_eq "modeling+animation rules skills served" "$(curl -s "$BASE/skills" | jq -r '[.skills[] | select(.=="blockbench-modeling-rules" or .=="blockbench-animation-rigging")] | length')" "2"
 check "modeling rules skill document"   "$(curl -s "$BASE/skills/blockbench-modeling-rules" | grep -c 'mixels')"
 check "animation rules skill document"  "$(curl -s "$BASE/skills/blockbench-animation-rigging" | grep -c 'anti-stiffness\|stiffness')"
+expect_eq "vfx skill served"            "$(curl -s "$BASE/skills" | jq -r '[.skills[] | select(.=="bedrock-particle-vfx")] | length')" "1"
+check "vfx skill document"              "$(curl -s "$BASE/skills/bedrock-particle-vfx" | grep -c 'Snowstorm')"
 TOOLS_N=$(curl -s "$BASE/api/tools" | jq '.count')
 check "tool catalog >= 35 (${TOOLS_N})" "$([ "${TOOLS_N:-0}" -ge 35 ] && echo true)"
 expect_eq "status loopback"      "$(curl -s "$BASE/status" | jq -r .config.loopback)" "true"
@@ -223,6 +225,20 @@ check "cube_add fractional size accepted"  "$(t cube_add '{"name":"frac","from":
 check "box_uv_fractional warns"            "$(t validate_model '{}' | jq -r 'select([.result.findings[] | select(.id=="box_uv_fractional")] | length == 1) | .ok')"
 check "box_uv_fractional does not block"   "$(t validate_model '{}' | jq -r 'select(.result.ready_for_pack==true) | .ok')"
 check "bone_add rejects duplicate name"    "$(t bone_add '{"name":"dupprobe"}' >/dev/null; t bone_add '{"name":"dupprobe"}' | jq -r 'select(.ok==false and (.error | contains("already exists"))) | "pass"')"
+
+# --- anti-stiffness animation audit (ports of audit_blockbench_anim) -----
+t model_create '{"name":"probe_anim"}' >/dev/null
+t bone_add '{"name":"root","origin":[0,0,0]}' >/dev/null
+t anim_create '{"name":"walk","length":1,"loop":"loop"}' >/dev/null
+check "keyframe_set interpolation=step accepted" "$(t keyframe_set '{"animation":"walk","bone":"root","channel":"rotation","time":0.5,"value":[0,30,0],"interpolation":"step"}' | jq -r '.ok')"
+check "keyframe_set rejects bezier (vanilla 1.8.0)" "$(t keyframe_set '{"animation":"walk","bone":"root","channel":"rotation","time":0.6,"value":[0,45,0],"interpolation":"bezier"}' | jq -r 'select(.ok==false and (.error | contains("linear|step|catmullrom"))) | "pass"')"
+t keyframe_set '{"animation":"walk","bone":"root","channel":"rotation","time":0,"value":[0,0,0]}' >/dev/null
+t keyframe_set '{"animation":"walk","bone":"root","channel":"rotation","time":1,"value":[15,0,0]}' >/dev/null
+check "anim_loop_seam error found"     "$(t validate_model '{}' | jq -r 'select([.result.findings[] | select(.id=="anim_loop_seam" and .severity=="error")] | length == 1) | .ok')"
+check "anim_loop_seam blocks pack"     "$(t validate_model '{}' | jq -r 'select(.result.ready_for_pack==false) | .ok')"
+t export_bedrock '{}' >/dev/null
+ANIMJ=$(ls -t "$ROOT"/output/forge/*_bedrock/*.animation.json 2>/dev/null | head -1)
+check "export carries lerp_mode=step"  "$(grep -c 'lerp_mode' "$ANIMJ" 2>/dev/null)"
 
 # --- CLI-Anything integration: web_fetch + headless CLI verbs -----------
 expect_eq "cli tools catalog=45"    "$($BIN tools | jq -r '.count')" "45"

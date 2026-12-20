@@ -543,6 +543,7 @@ mod tests {
                     channel: "rotation".into(),
                     time: 0.0,
                     values: [Json::Number(0.0), Json::Number(0.0), Json::Number(0.0)],
+                    interpolation: "linear".into(),
                 }],
             )]),
         });
@@ -566,6 +567,7 @@ mod tests {
                     channel: "rotation".into(),
                     time: 0.0,
                     values: [Json::Number(0.0), Json::Number(0.0), Json::Number(0.0)],
+                    interpolation: "linear".into(),
                 }],
             )]),
         });

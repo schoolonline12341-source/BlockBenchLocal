@@ -444,6 +444,11 @@ fn import_animation(ctx: &Ctx, args: &Json) -> Result<Json, String> {
                             continue;
                         }
                         let time = kf.get("time").and_then(Json::as_f64).unwrap_or(0.0);
+                        let interpolation = kf
+                            .get("interpolation")
+                            .and_then(Json::as_str)
+                            .unwrap_or("linear")
+                            .to_string();
                         let dp = kf
                             .get("data_points")
                             .and_then(Json::as_array)
@@ -463,6 +468,7 @@ fn import_animation(ctx: &Ctx, args: &Json) -> Result<Json, String> {
                                 channel: channel.to_string(),
                                 time,
                                 values: val,
+                                interpolation,
                             });
                     }
                 }

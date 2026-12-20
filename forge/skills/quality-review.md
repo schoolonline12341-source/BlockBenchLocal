@@ -10,9 +10,14 @@ shared language, "grill before you build") onto the forge's tool surface,
 plus the physical-accuracy review discipline of
 jasonjgardner/blockbench-mcp-project (Apache-2.0; see CREDITS).
 
+**Tool mapping**: tool names across our skills are forge's actual tools
+(`GET /api/tools`); never quote another skill's MCP tool names verbatim —
+map them first (see `blockbench-modeling-rules` §0).
+
 **Companion skills**: modeling specifics → `blockbench-modeling-rules`;
-animation specifics → `blockbench-animation-rigging`. This skill is the
-gate; those are the craft.
+animation specifics → `blockbench-animation-rigging`; effect attach
+points → `bedrock-particle-vfx`. This skill is the gate; those are the
+craft.
 
 **Spec first, inspect second.** Before judging any model, write the
 reference: what the entity is, its source (official art / vanilla analog /

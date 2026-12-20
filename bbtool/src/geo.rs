@@ -334,22 +334,35 @@ pub fn build_animation_json(model: &BbModel) -> Json {
 
         let mut bones_obj = Json::object();
         for (bone_name, kfs) in &anim.bones {
-            let mut by_channel: BTreeMap<&str, Vec<(i64, [Json; 3])>> = BTreeMap::new();
+            let mut by_channel: BTreeMap<&str, Vec<(i64, [Json; 3], String)>> = BTreeMap::new();
             for kf in kfs {
                 let millis = (kf.time * 10_000.0).round() as i64;
                 by_channel
                     .entry(kf.channel.as_str())
                     .or_default()
-                    .push((millis, kf.values.clone()));
+                    .push((millis, kf.values.clone(), kf.interpolation.clone()));
             }
             let mut bone_channels = Json::object();
             for (chan, mut pts) in by_channel {
-                pts.sort_by_key(|(t, _)| *t);
+                pts.sort_by_key(|(t, _, _)| *t);
                 let mut timeline = Json::object();
-                for (millis, vals) in pts {
+                for (millis, vals, interp) in pts {
                     let t_sec = (millis as f64) / 10_000.0;
                     let key = format_timestamp(t_sec);
-                    timeline.insert(key, Json::Array(vals.to_vec()));
+                    // Vanilla Bedrock keyframes: array = linear; object form
+                    // carries lerp_mode (step | catmullrom). Bezier is not
+                    // runtime-supported and degrades to linear (validate warns).
+                    match interp.as_str() {
+                        "step" | "catmullrom" => {
+                            let mut kf = Json::object();
+                            kf.insert("lerp_mode", Json::String(interp.clone()));
+                            kf.insert("post", Json::Array(vals.to_vec()));
+                            timeline.insert(key, kf);
+                        }
+                        _ => {
+                            timeline.insert(key, Json::Array(vals.to_vec()));
+                        }
+                    }
                 }
                 bone_channels.insert(chan, timeline);
             }

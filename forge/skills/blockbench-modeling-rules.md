@@ -16,7 +16,11 @@ Adapted from jasonjgardner/blockbench-mcp-project (Apache-2.0), kltyton/
 blender-blockbench-modeling-skill, NPJigaK/minecraft-modeling-skill, and the
 Blockbench wiki style guide — principles rewritten for OUR tools. See
 `forge/skills/CREDITS`. If a rule here and `validate_model` disagree,
-`validate_model` is the gate.
+`validate_model` is the gate. **Tool mapping**: every tool named here is
+forge's actual tool (`GET /api/tools`); when adapting examples from other
+skills/docs, map `place_cube`/`box_uv_faces`→`cube_add`/`cube_update`,
+`apply_texture`→`texture_paint`, auto-UV→`uv_pack`, audit scripts→
+`validate_model` findings.
 
 ## 0. Before you build
 

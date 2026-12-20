@@ -44,6 +44,9 @@ pub struct BbKeyframe {
     pub channel: String,
     pub time: f64,
     pub values: [Json; 3],
+    /// "linear" (default) | "step" | "catmullrom" | "bezier" — vanilla
+    /// Bedrock 1.8.0 runtime supports linear/step/catmullrom only.
+    pub interpolation: String,
 }
 
 #[derive(Clone, Debug)]
@@ -284,6 +287,11 @@ impl BbModel {
                                     continue;
                                 }
                                 let time = kf.get("time").and_then(Json::as_f64).unwrap_or(0.0);
+                                let interpolation = kf
+                                    .get("interpolation")
+                                    .and_then(Json::as_str)
+                                    .unwrap_or("linear")
+                                    .to_string();
                                 let dp = kf
                                     .get("data_points")
                                     .and_then(Json::as_array)
@@ -296,6 +304,7 @@ impl BbModel {
                                         channel,
                                         time,
                                         values,
+                                        interpolation,
                                     });
                             }
                         }

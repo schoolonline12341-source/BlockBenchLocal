@@ -55,7 +55,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 
 End-to-end proof (boots a server and exercises **every** tool family):
 ```bash
-bash scripts/test_forge.sh        # 117 assertions, expects ALL GREEN
+bash scripts/test_forge.sh        # 124 assertions, expects ALL GREEN
 ```
 
 ## Server surface (default `127.0.0.1:8000`)
@@ -172,7 +172,11 @@ config edit, not a code change.
   `anim_missing_bone`, `ground_deviation`, `obb_overlap`, `zfight_coplanar`,
   `non_finite`, `uv_out_of_bounds`, `uv_overlap`, `empty_model`,
   `anim_pose_overlap`, `dup_bone_name`, `box_uv_fractional`, `uv_stretch`,
-  `mixel_density`, `generic_naming`, …)
+  `mixel_density`, `generic_naming`, plus the anti-stiffness animation
+  sweep: `anim_loop_seam`/`anim_scale_swap`/`anim_molang_curve` (errors),
+  `anim_linear_overuse`, `anim_dead_hold`, `anim_twinned_sync`,
+  `anim_single_axis_core`, `anim_dense_keys`, `anim_catmull_plateau`,
+  `anim_bezier_export` (warnings), …)
   with `error|warning|info` severity + subject + detail,
 - `not_checked[]` — everything deliberately skipped (never silently passed).
 
@@ -235,7 +239,12 @@ textures, naming), `skills/blockbench-animation-rigging.md` (pivots,
 anti-stiffness, interpolation, loops), gated by `skills/quality-review.md`.
 The audit ideas from those repos are ported as first-class
 `validate_model` findings: `dup_bone_name`, `box_uv_fractional`,
-`uv_stretch`, `mixel_density`, `generic_naming`.
+`uv_stretch`, `mixel_density`, `generic_naming`, plus the `anim_*`
+anti-stiffness sweep (loop seam, scale swaps, Molang/curve conflicts,
+linear overuse, dead holds, twinning, dense keys). Boss/attack effect
+attach points: `skills/bedrock-particle-vfx.md` (Bedrock/Snowstorm rules;
+particle files themselves are not yet written by our packer — the skill
+says so).
 
 ## Security model
 
@@ -288,7 +297,7 @@ integrity checker, CRC32 + zlib inflate.
 | bbtool regression (18 tests) | `cargo test --manifest-path bbtool/Cargo.toml --offline` |
 | bbtool e2e | `bash scripts/verify_bbtool_e2e.sh` |
 | Rust↔Python conformance | `bash scripts/conformance.sh` |
-| forge e2e (117 asserts) | `bash scripts/test_forge.sh` |
+| forge e2e (124 asserts) | `bash scripts/test_forge.sh` |
 
 ## License
 

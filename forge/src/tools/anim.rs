@@ -171,6 +171,12 @@ fn keyframe_set(ctx: &Ctx, args: &Json) -> Result<Json, String> {
     let channel = opt_str(args, "channel").unwrap_or_else(|| "rotation".into());
     let time = opt_f64(args, "time").ok_or("missing required number field \"time\"")?;
     let value = opt_vec3(args, "value")?.ok_or("missing required field \"value\" [x,y,z]")?;
+    let interpolation = opt_str(args, "interpolation").unwrap_or_else(|| "linear".into());
+    if !matches!(interpolation.as_str(), "linear" | "step" | "catmullrom") {
+        return Err(format!(
+            "invalid interpolation {interpolation:?} (vanilla Bedrock 1.8.0 supports linear|step|catmullrom; bezier degrades to linear at runtime)"
+        ));
+    }
 
     if time < 0.0 {
         return Err("time must be >= 0".into());
@@ -198,6 +204,7 @@ fn keyframe_set(ctx: &Ctx, args: &Json) -> Result<Json, String> {
                     Json::Number(value[1]),
                     Json::Number(value[2]),
                 ];
+                kf.interpolation = interpolation.clone();
                 replaced = true;
                 break;
             }
@@ -211,6 +218,7 @@ fn keyframe_set(ctx: &Ctx, args: &Json) -> Result<Json, String> {
                     Json::Number(value[1]),
                     Json::Number(value[2]),
                 ],
+                interpolation: interpolation.clone(),
             });
             kfs.sort_by(|a, b| {
                 a.time
@@ -231,6 +239,7 @@ fn keyframe_set(ctx: &Ctx, args: &Json) -> Result<Json, String> {
         out.insert("channel", Json::String(channel));
         out.insert("time", Json::Number(time));
         out.insert("value", Json::Array(value.iter().map(|v| Json::Number(*v)).collect()));
+        out.insert("interpolation", Json::String(interpolation.clone()));
         out.insert("keyframes_for_bone", Json::Number(count as f64));
         out.insert("upserted", Json::Bool(replaced));
         out.insert("clip_length", Json::Number(length));
