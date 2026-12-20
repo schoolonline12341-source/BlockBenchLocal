@@ -1,0 +1,27 @@
+# Credits — external skill sources
+
+The Blockbench discipline in `forge/skills/` is **adapted**, not vendored:
+rules were studied in the repositories below and rewritten for our tool
+surface, licenses permitting. No third-party SKILL.md is shipped verbatim
+except where its license allows it and its tool names match ours (none did —
+their MCP tool tables don't exist in forge, so verbatim copies would
+mislead). Always treat our skills as the operative text.
+
+| Source | License | What we took |
+|---|---|---|
+| [jasonjgardner/blockbench-mcp-project](https://github.com/jasonjgardner/blockbench-mcp-project) | Apache-2.0 (attribution below) | polygon-budget planning, silhouette/parallax/deformation face spending, intersect-don't-stitch, pivot=rotation-center, resize⇒re-check UV, vanilla texture guide (bedrock-samples, tint masks, tile rule, flipbooks, per-face textures), physical-accuracy review checklist (scale, function, support, contact, pivots, surface-claims) with severity ladder and verdict format |
+| [kltyton/blender-blockbench-modeling-skill](https://github.com/kltyton/blender-blockbench-modeling-skill) | no license file — principles rewritten, not copied | 10 modeling red lines (no floating parts, no mixels, inflate 0.05–0.1 for layers, hue-shift shading, audit-before-delivery); audit check ideas now ported to Rust in `bbtool::validate`: dup_bone_name, box_uv_fractional, uv_stretch (>1.5×), mixel_density (>1.6× median), generic_naming |
+| [kltyton/blender-blockbench-animation-skill](https://github.com/kltyton/blender-blockbench-animation-skill) | no license file — principles rewritten | anti-stiffness red lines: step-then-curve blocking, channel extremes, no uniform linear drift, 2–3 frame anti-symmetry stagger, moving holds, double-convergence stops, bend–straight–bend, loop-seam discipline |
+| [NPJigaK/minecraft-modeling-skill](https://github.com/NPJigaK/minecraft-modeling-skill) | custom license (private/agent use allowed; redistribution of the skill restricted — see its LICENSE) | request-type triage (review/revision/creation), comparison-model-first workflow, feature tracking (preserved/absent/unverified), deliver-and-verify checklist, texel-density target discipline |
+| [David-Li0406/meta-skill-evloving](https://github.com/David-Li0406/meta-skill-evloving) (`blockbench-animation` skill) | not stated — principles rewritten | animation workflow skeleton: rig-before-keyframes, channels & interpolation cheat-sheet, loop contracts, mirror-copy workflow |
+| [AI-assisted-Minecraft-Developers/skills](https://github.com/AI-assisted-Minecraft-Developers/skills) (`minecraft-pixel-texture`) | not stated — principles rewritten | chroma-key transparency instead of "transparent background" prompt, downsample-at-full-resolution, palette quantisation, judge-at-native-size |
+| Blockbench wiki (blockbench.net/wiki) | Mojang/Blockbench docs | **unreachable from this sandbox (network-blocked)** — wiki content reached indirectly via the citations inside jasonjgardner's `docs/research/blockbench-best-practices.md` (style guide, UV, animation basics, Bedrock modeling), which is itself Apache-2.0 |
+
+Apache-2.0 attribution for jasonjgardner/blockbench-mcp-project:
+
+> Adapted from [blockbench-mcp-project](https://github.com/jasonjgardner/blockbench-mcp-project)
+> © Jason J Gardner, licensed under the Apache License, Version 2.0.
+
+Texture sourcing note: Mojang `bedrock-samples` textures are referenced for
+style/palette learning only; their EULA governs redistribution — packs we
+build ship our own textures.

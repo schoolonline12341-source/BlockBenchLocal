@@ -6,7 +6,19 @@ description: The perfection bar for Bedrock entities — DEFINE→PLAN→BUILD�
 # Quality review — the perfection bar for modeling, texturing, animation
 
 Adapted from production agent-skill practice (lifecycle gates, review axes,
-shared language, "grill before you build") onto the forge's tool surface.
+shared language, "grill before you build") onto the forge's tool surface,
+plus the physical-accuracy review discipline of
+jasonjgardner/blockbench-mcp-project (Apache-2.0; see CREDITS).
+
+**Companion skills**: modeling specifics → `blockbench-modeling-rules`;
+animation specifics → `blockbench-animation-rigging`. This skill is the
+gate; those are the craft.
+
+**Spec first, inspect second.** Before judging any model, write the
+reference: what the entity is, its source (official art / vanilla analog /
+user brief), scale anchor and expected proportions. Never invent a spec to
+match what you see; cite the source or mark the axis `NOT_CHECKED (no
+reference)`. A review without a reference is an opinion.
 
 ## 0. GRILL first (alignment before bytes)
 
@@ -34,6 +46,8 @@ back to them.
 | OBB | oriented bounding box; SAT penetration > 0.05u = overlap |
 | rest pose | model as authored; sampled poses are derived from it |
 | stage → check → atomic publish | how `pack_mcaddon` writes `.mcaddon` |
+| Critical / Major / Minor | severity ladder for *review findings*: Critical = contract/runtime break, Major = visible quality defect at play size, Minor = polish |
+| preserved / absent / unverified | per-feature verdict when revising: visible in before AND after / missing in a revealing view / no view can decide it |
 
 ## Lifecycle → forge tools
 
@@ -51,10 +65,13 @@ SHIP     export_* → pack_mcaddon (stage-check-atomic) → check_pack
 
 1. **Geometry** — `validate_model`: zero_volume, obb_overlap (or explicit
    `allow_obb_overlap` with a written reason), ground_deviation (or explicit
-   `floating`), no_bounds, sane silhouette in `render_svg` (iso/front/side).
+   `floating`), no_bounds, zfight_coplanar, dup_bone_name, generic_naming,
+   sane silhouette in `render_svg` (iso/front/side).
 2. **UV & texture** — uv_out_of_bounds, **uv_overlap** (warning by default;
-   `strict_uv_overlap` to enforce), canvas layout from `uv_pack`, painted
-   texture actually matches the geometry (`compare_models` after re-import).
+   `strict_uv_overlap` to enforce), box_uv_fractional, uv_stretch,
+   mixel_density (zero-mixel discipline), canvas layout from `uv_pack`,
+   painted texture actually matches the geometry (`compare_models` after
+   re-import), texel baseline 16px = 1 unit held everywhere.
 3. **Animation** — anim_missing_bones, **anim_pose_overlap** evidence at
    `t=` (rotation + position channels sampled); keyframe times inside
    clip length; loop modes match the spec.
@@ -64,6 +81,29 @@ SHIP     export_* → pack_mcaddon (stage-check-atomic) → check_pack
 5. **Honesty** — `not_checked` reviewed line by line; `render_svg` marked
    `visual_status: not_checked`; scores/verdicts only from fresh output;
    research `kept` only when the ledger gate passes (T7 enforces this).
+
+## Physical-accuracy checklist (run on every "realistic" or semi-realistic entity)
+
+Adapted from the physical-accuracy reviewer pattern. Each item: PASS /
+FAIL (smallest correction) / NOT_CHECKED (why). Nothing floats:
+
+1. **Scale & proportion** — scale anchor (block = 1m) set; ratios hold at
+   play distance; ±10% tolerance realistic, ±25% stylized — and stylization
+   never *contradicts* the function.
+2. **Function & flow** — every visible part serves the function implied by
+   its geometry (a grip looks grippable, a vent vented).
+3. **Layout & hierarchy** — parts sit where function demands (eyes
+   forward, joints at anatomy), not wherever boxes were cheap.
+4. **Structure & support** — every part connects to the whole; nothing
+   floats; center of mass plausible for the stance.
+5. **Contact & interpenetration** — objects that touch share a surface;
+   nothing interpenetrates without a deliberate, visible reason.
+6. **Motion pivots & clearance** — animation pivots at real joints;
+   rotated parts sweep a volume that stays clear of the body at every
+   sampled pose (use `validate_model` pose evidence + `render_svg`).
+7. **Surface claims vs geometry** — painted surface features (panel lines,
+   bolts, straps) correspond to real geometry where they imply relief at
+   play size; flat paint must not claim depth it lacks.
 
 ## Review output format
 

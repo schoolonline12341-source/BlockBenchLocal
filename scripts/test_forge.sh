@@ -66,6 +66,9 @@ check "llms.txt playbook"        "$(curl -s "$BASE/llms.txt" | grep -c 'Canonica
 SKILLS_N=$(curl -s "$BASE/skills" | jq '.skills | length')
 check "skills list >= 7 (${SKILLS_N})" "$([ "${SKILLS_N:-0}" -ge 7 ] && echo true)"
 check "skill document"           "$(curl -s "$BASE/skills/bedrock-entity-authoring" | grep -c 'Box UV')"
+expect_eq "modeling+animation rules skills served" "$(curl -s "$BASE/skills" | jq -r '[.skills[] | select(.=="blockbench-modeling-rules" or .=="blockbench-animation-rigging")] | length')" "2"
+check "modeling rules skill document"   "$(curl -s "$BASE/skills/blockbench-modeling-rules" | grep -c 'mixels')"
+check "animation rules skill document"  "$(curl -s "$BASE/skills/blockbench-animation-rigging" | grep -c 'anti-stiffness\|stiffness')"
 TOOLS_N=$(curl -s "$BASE/api/tools" | jq '.count')
 check "tool catalog >= 35 (${TOOLS_N})" "$([ "${TOOLS_N:-0}" -ge 35 ] && echo true)"
 expect_eq "status loopback"      "$(curl -s "$BASE/status" | jq -r .config.loopback)" "true"
@@ -214,6 +217,12 @@ check "uv_overlap found"          "$(t validate_model '{}' | jq -r '[.result.fin
 check "uv_overlap warns only"     "$(t validate_model '{}' | jq -r 'select(.result.ready_for_pack==true) | .ok')"
 check "strict_uv_overlap blocks"  "$(t validate_model '{"strict_uv_overlap":true}' | jq -r 'select(.result.ready_for_pack==false) | .ok')"
 check "web_fetch extract=text"    "$(t web_fetch "{\"url\":\"http://127.0.0.1:${PORT}/\",\"extract\":\"text\"}" | jq -r 'select(.result.extract=="text" and ((.result.body|contains("<script"))|not) and (.result.body|test("Forge|Bedrock"))) | .ok')"
+
+# --- audit ports: fractional box-UV + duplicate bone name defense --------
+check "cube_add fractional size accepted"  "$(t cube_add '{"name":"frac","from":[8,0,0],"to":[9.5,2,2],"uv_offset":[0,0,0]}' | jq -r '.ok')"
+check "box_uv_fractional warns"            "$(t validate_model '{}' | jq -r 'select([.result.findings[] | select(.id=="box_uv_fractional")] | length == 1) | .ok')"
+check "box_uv_fractional does not block"   "$(t validate_model '{}' | jq -r 'select(.result.ready_for_pack==true) | .ok')"
+check "bone_add rejects duplicate name"    "$(t bone_add '{"name":"dupprobe"}' >/dev/null; t bone_add '{"name":"dupprobe"}' | jq -r 'select(.ok==false and (.error | contains("already exists"))) | "pass"')"
 
 # --- CLI-Anything integration: web_fetch + headless CLI verbs -----------
 expect_eq "cli tools catalog=45"    "$($BIN tools | jq -r '.count')" "45"

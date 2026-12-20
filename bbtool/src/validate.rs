@@ -617,6 +617,28 @@ pub fn validate_bbmodel_with_policy(model: &BbModel, policy: &PackPolicy) -> Val
             format!("duplicate UUIDs: {}", model.duplicate_uuids.join(", ")),
         ));
     }
+
+    // Duplicate bone names collapse animation targeting (Bedrock resolves
+    // bones by name) — the audit rule DUPLICATE_BONE_NAME, ported.
+    {
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for b in &model.bones {
+            *seen.entry(b.name.as_str()).or_insert(0) += 1;
+        }
+        let dups: Vec<String> = seen
+            .iter()
+            .filter(|(_, n)| **n > 1)
+            .map(|(name, n)| format!("{name}×{n}"))
+            .collect();
+        if !dups.is_empty() {
+            findings.push(Finding::new(
+                "dup_bone_name",
+                Severity::Error,
+                dups.join(","),
+                "duplicate bone names break Bedrock animation targeting".to_string(),
+            ));
+        }
+    }
     if !model.orphan_outliner_refs.is_empty() {
         findings.push(Finding::new(
             "orphan_ref",
@@ -883,6 +905,138 @@ pub fn validate_bbmodel_with_policy(model: &BbModel, policy: &PackPolicy) -> Val
                     "positive-area UV rectangles overlap in texture space (bleeds in-game){extra}"
                 ),
             ));
+        }
+    }
+
+    // ---- audit ports: box-UV fractional sizes, per-face UV stretch/mixels ----
+    {
+        let mut fractional_uv = Vec::new();
+        let mut densities: Vec<(String, f64)> = Vec::new();
+        let mut stretches = Vec::new();
+        for e in &model.elements {
+            if !e.visibility || e.kind != "cube" {
+                continue;
+            }
+            let size = [
+                (e.to[0] - e.from[0]).abs(),
+                (e.to[1] - e.from[1]).abs(),
+                (e.to[2] - e.from[2]).abs(),
+            ];
+            if e.box_uv {
+                let frac: Vec<f64> = size
+                    .iter()
+                    .copied()
+                    .filter(|s| *s > 1e-4 && (s - s.round()).abs() > 1e-3)
+                    .collect();
+                if !frac.is_empty() {
+                    fractional_uv.push(format!("{}({:?})", e.name, frac));
+                }
+                continue; // box-UV spans mirror world dims → aspect 1 by construction
+            }
+            let Some(map) = e.faces.as_ref().and_then(|f| f.as_object()) else {
+                continue;
+            };
+            for (face, val) in map {
+                let Some(fo) = val.as_object() else { continue };
+                let dims = match face.as_str() {
+                    "north" | "south" => [size[0], size[1]],
+                    "east" | "west" => [size[2], size[1]],
+                    "up" | "down" => [size[0], size[2]],
+                    _ => continue,
+                };
+                if dims[0] < 1e-3 || dims[1] < 1e-3 {
+                    continue;
+                }
+                let (du, dv) = match (fo.get("uv").and_then(Json::as_array), fo.get("uv_size").and_then(Json::as_array)) {
+                    (Some(uv), Some(sz)) if uv.len() == 2 && sz.len() == 2 => (
+                        sz[0].as_f64().unwrap_or(0.0).abs(),
+                        sz[1].as_f64().unwrap_or(0.0).abs(),
+                    ),
+                    (Some(uv), _) if uv.len() == 4 => (
+                        (uv[2].as_f64().unwrap_or(0.0) - uv[0].as_f64().unwrap_or(0.0)).abs(),
+                        (uv[3].as_f64().unwrap_or(0.0) - uv[1].as_f64().unwrap_or(0.0)).abs(),
+                    ),
+                    _ => continue,
+                };
+                if du < 1e-4 || dv < 1e-4 {
+                    continue;
+                }
+                let du_per_u = du / dims[0];
+                let dv_per_v = dv / dims[1];
+                let aspect = du_per_u.max(dv_per_v) / du_per_u.min(dv_per_v).max(1e-6);
+                if aspect > 1.5 {
+                    stretches.push(format!("{}:{face}({aspect:.2}x)", e.name));
+                }
+                densities.push((
+                    format!("{}:{face}", e.name),
+                    (du_per_u * dv_per_v).sqrt(),
+                ));
+            }
+        }
+        if !fractional_uv.is_empty() {
+            findings.push(Finding::new(
+                "box_uv_fractional",
+                Severity::Warning,
+                fractional_uv.join(","),
+                "box-UV cube has fractional size — UV truncation causes half-pixel blur; use integer sizes".to_string(),
+            ));
+        }
+        if !stretches.is_empty() {
+            findings.push(Finding::new(
+                "uv_stretch",
+                Severity::Warning,
+                stretches.join(","),
+                "per-face UV aspect distortion >1.5x — pixels will look stretched".to_string(),
+            ));
+        }
+        if densities.len() >= 2 {
+            let mut vals: Vec<f64> = densities.iter().map(|(_, d)| *d).collect();
+            vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let median = vals[vals.len() / 2];
+            if median > 1e-6 {
+                let outliers: Vec<String> = densities
+                    .iter()
+                    .filter(|(_, d)| *d / median > 1.6 || median / *d > 1.6)
+                    .map(|(name, d)| format!("{name}({d:.2} vs med {median:.2})"))
+                    .take(6)
+                    .collect();
+                if !outliers.is_empty() {
+                    findings.push(Finding::new(
+                        "mixel_density",
+                        Severity::Warning,
+                        outliers.join(","),
+                        format!(
+                            "inconsistent texel density >1.6x vs median — mixels (mixed pixel sizes)"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    // ---- audit port: generic naming on large models ----
+    {
+        let cubes: Vec<&BbElement> = model
+            .elements
+            .iter()
+            .filter(|e| e.visibility && e.kind == "cube")
+            .collect();
+        if cubes.len() >= 12 {
+            let generic = cubes
+                .iter()
+                .filter(|e| {
+                    let n = e.name.to_ascii_lowercase();
+                    n == "cube" || n == "element" || n.starts_with("cube.")
+                })
+                .count();
+            if generic * 10 >= cubes.len() * 7 {
+                findings.push(Finding::new(
+                    "generic_naming",
+                    Severity::Warning,
+                    format!("{generic}/{}", cubes.len()),
+                    "most cubes keep default names — name semantic parts for rigging and maintenance".to_string(),
+                ));
+            }
         }
     }
 
@@ -1289,6 +1443,64 @@ mod tests {
         assert!(r.is_valid());
         assert!(r.ready_for_pack, "findings: {:?}", r.findings);
         assert!(!r.not_checked.is_empty(), "must state what was not checked");
+    }
+
+    #[test]
+    fn dup_bone_name_blocks_pack() {
+        let mut m = model(vec![cube("body", [0.0, 0.0, 0.0], [4.0, 4.0, 4.0])]);
+        let mut twin = root_bone();
+        twin.uuid = "b2".into();
+        m.bones.push(twin); // second bone also named "root"
+        let r = validate_bbmodel(&m);
+        assert!(has_finding(&r, "dup_bone_name", Severity::Error), "findings: {:?}", r.findings);
+        assert!(!r.ready_for_pack, "duplicate bone names must block pack");
+    }
+
+    #[test]
+    fn box_uv_fractional_and_generic_naming_warn() {
+        let mut elements = Vec::new();
+        // one fractional-size cube among >=12 generically named cubes
+        elements.push(cube("cube", [0.0, 0.0, 0.0], [1.5, 2.0, 2.0]));
+        for i in 1..12 {
+            let x = (i as f64) * 4.0;
+            elements.push(cube("cube", [x, 0.0, 0.0], [x + 2.0, 2.0, 2.0]));
+        }
+        let m = model(elements);
+        let r = validate_bbmodel(&m);
+        assert!(has_finding(&r, "box_uv_fractional", Severity::Warning), "findings: {:?}", r.findings);
+        assert!(has_finding(&r, "generic_naming", Severity::Warning), "findings: {:?}", r.findings);
+        assert!(r.ready_for_pack, "warnings must not block by default: {:?}", r.findings);
+    }
+
+    #[test]
+    fn per_face_uv_stretch_and_mixel_density_warn() {
+        fn face_cube(name: &str, from: Vec3, to: Vec3, uv: Vec<f64>, uv_size: Vec<f64>) -> crate::bbmodel::BbElement {
+            let mut e = cube(name, from, to);
+            e.box_uv = false;
+            let mut north = crate::json::Json::object();
+            north.insert(
+                "uv",
+                crate::json::Json::Array(uv.into_iter().map(crate::json::Json::Number).collect()),
+            );
+            north.insert(
+                "uv_size",
+                crate::json::Json::Array(uv_size.into_iter().map(crate::json::Json::Number).collect()),
+            );
+            let mut faces = crate::json::Json::object();
+            faces.insert("north", north);
+            e.faces = Some(faces);
+            e
+        }
+        // cube A: 4x4 world face, 2x2 uv → density 0.5
+        // cube B: 4x4 world face, 8x2 uv → density sqrt(2*0.5)=1.0, aspect 4x
+        let m = model(vec![
+            face_cube("a", [0.0, 0.0, 0.0], [4.0, 4.0, 4.0], vec![0.0, 0.0], vec![2.0, 2.0]),
+            face_cube("b", [8.0, 0.0, 0.0], [12.0, 4.0, 4.0], vec![0.0, 0.0], vec![8.0, 2.0]),
+        ]);
+        let r = validate_bbmodel(&m);
+        assert!(has_finding(&r, "uv_stretch", Severity::Warning), "findings: {:?}", r.findings);
+        assert!(has_finding(&r, "mixel_density", Severity::Warning), "findings: {:?}", r.findings);
+        assert!(r.ready_for_pack, "warnings must not block: {:?}", r.findings);
     }
 
     #[test]

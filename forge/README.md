@@ -55,7 +55,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 
 End-to-end proof (boots a server and exercises **every** tool family):
 ```bash
-bash scripts/test_forge.sh        # 110 assertions, expects ALL GREEN
+bash scripts/test_forge.sh        # 117 assertions, expects ALL GREEN
 ```
 
 ## Server surface (default `127.0.0.1:8000`)
@@ -171,7 +171,8 @@ config edit, not a code change.
 - `findings[]` — stable rule ids (`dup_uuid`, `orphan_ref`, `zero_volume`,
   `anim_missing_bone`, `ground_deviation`, `obb_overlap`, `zfight_coplanar`,
   `non_finite`, `uv_out_of_bounds`, `uv_overlap`, `empty_model`,
-  `anim_pose_overlap`, …)
+  `anim_pose_overlap`, `dup_bone_name`, `box_uv_fractional`, `uv_stretch`,
+  `mixel_density`, `generic_naming`, …)
   with `error|warning|info` severity + subject + detail,
 - `not_checked[]` — everything deliberately skipped (never silently passed).
 
@@ -227,6 +228,15 @@ The `clihub` bridge (disabled by default) plugs into the
 `bridge_call {"bridge":"clihub","args":["search","..."]}`. See
 `skills/cli-anything-bridge.md`.
 
+**Modeling/animation discipline** (adapted from the community Blockbench
+skill corpus — sources and licenses in `skills/CREDITS`):
+`skills/blockbench-modeling-rules.md` (budgets, UV/texel rules, vanilla
+textures, naming), `skills/blockbench-animation-rigging.md` (pivots,
+anti-stiffness, interpolation, loops), gated by `skills/quality-review.md`.
+The audit ideas from those repos are ported as first-class
+`validate_model` findings: `dup_bone_name`, `box_uv_fractional`,
+`uv_stretch`, `mixel_density`, `generic_naming`.
+
 ## Security model
 
 - **Path jail** — every read/write resolves through one canonicalizer:
@@ -278,7 +288,7 @@ integrity checker, CRC32 + zlib inflate.
 | bbtool regression (18 tests) | `cargo test --manifest-path bbtool/Cargo.toml --offline` |
 | bbtool e2e | `bash scripts/verify_bbtool_e2e.sh` |
 | Rust↔Python conformance | `bash scripts/conformance.sh` |
-| forge e2e (110 asserts) | `bash scripts/test_forge.sh` |
+| forge e2e (117 asserts) | `bash scripts/test_forge.sh` |
 
 ## License
 
