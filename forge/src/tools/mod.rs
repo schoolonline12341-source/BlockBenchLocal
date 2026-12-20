@@ -7,6 +7,7 @@ pub mod meta;
 pub mod model;
 pub mod research;
 pub mod texture;
+pub mod web;
 
 use bbtool::bbmodel::BbModel;
 use bbtool::json::Json;
@@ -21,6 +22,7 @@ pub fn register_all(container: &mut Container) {
     research::register(container);
     meta::register(container);
     bridge::register(container);
+    web::register(container);
 }
 
 /// Lazily-built catalog used by the `help` tool (handlers don't receive the

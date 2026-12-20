@@ -35,6 +35,15 @@
       ],
       "cwd": ".",
       "timeout_ms": 60000
+    },
+    {
+      "name": "clihub",
+      "enabled": false,
+      "command": [
+        "cli-hub"
+      ],
+      "cwd": ".",
+      "timeout_ms": 60000
     }
   ],
   "mcp_name": "bedrock-forge",

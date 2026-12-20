@@ -41,7 +41,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 # serve on http://127.0.0.1:8000/ (dashboard + MCP + REST)
 ./forge/target/release/forge serve
 
-# one-shot CLI (same 44 tools as HTTP/MCP)
+# one-shot CLI (same 45 tools as HTTP/MCP)
 ./forge/target/release/forge tools
 ./forge/target/release/forge call model_create '{"name":"frost_wolf"}'
 ./forge/target/release/forge call bone_add    '{"name":"body","origin":[0,8,0]}'
@@ -55,7 +55,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 
 End-to-end proof (boots a server and exercises **every** tool family):
 ```bash
-bash scripts/test_forge.sh        # 98 assertions, expects ALL GREEN
+bash scripts/test_forge.sh        # 106 assertions, expects ALL GREEN
 ```
 
 ## Server surface (default `127.0.0.1:8000`)
@@ -86,7 +86,7 @@ Strict deployments: start with `forge.config.strict.json`
 (`FORGE_CONFIG=forge.config.strict.json forge serve`) — shell and all external
 bridges disabled, only native Bedrock tools exposed.
 
-## Tool catalog (44 tools)
+## Tool catalog (45 tools)
 
 **Modeling** — `model_create` `model_info` `bone_add` `bone_remove`
 `bone_list` `cube_add` `cube_update` `cube_remove` `cube_list` `cube_mirror`
@@ -101,6 +101,8 @@ bridges disabled, only native Bedrock tools exposed.
 (keep/discard ledger) `research_report` (delta summary)
 **Agent utilities** — `status` `help` `audit_tail` `fs_read` `fs_write`
 `fs_list` `fs_search` `shell_exec` `skills_list` `skill_get`
+**Web** — `web_fetch` (gated HTTP(S) client: status/headers/body as JSON with
+caps and honest limitations; off unless `web.enabled` / `FORGE_WEB=1`)
 **Bridges** — `bb_tools` `bb_call` (the repo's 75-tool Blockbench MCP engine)
 `bridge_call` (any configured external CLI, e.g. rea / craft-anything)
 
@@ -195,6 +197,32 @@ structural schematic, never a texture/animation/gameplay pass.
 example with Rust bbtool and feeds the exact output to the independent Python
 `mobkit/validate_bedrock.py` — the two Bedrock pipelines must agree.
 
+## Apps & websites (CLI-Anything style)
+
+`web_fetch` connects the agent to local apps and websites under the same
+fail-closed posture as `shell`: **off unless** `web.enabled` (config) or
+`FORGE_WEB=1`. Policy is pure Rust (http/https only, no URL userinfo,
+link-local/metadata IPs always denied, `allow`/`deny` host lists,
+`allow_private` toggle, time/size/redirect caps, header sanitisation);
+system `curl` only performs sockets/TLS, and redirect targets are re-checked
+against the same policy. Response JSON carries `status`, `headers`, `body`,
+`truncated`, `elapsed_ms` and an honest `limitations` list (DNS-level SSRF
+not_checked).
+
+Headless CLI verbs (no server required):
+
+```bash
+forge tools                     # full tool catalog + JSON Schemas
+forge call validate_model '{}'  # any tool, in-process, JSON on stdout
+forge mcp                       # MCP over stdio
+```
+
+The `clihub` bridge (disabled by default) plugs into the
+[CLI-Anything](https://github.com/HKUDS/CLI-Anything) ecosystem —
+`pip install cli-anything-hub`, enable the bridge, then
+`bridge_call {"bridge":"clihub","args":["search","..."]}`. See
+`skills/cli-anything-bridge.md`.
+
 ## Security model
 
 - **Path jail** — every read/write resolves through one canonicalizer:
@@ -229,7 +257,7 @@ forge/
   src/sha256.rs      evidence hashing
   src/render.rs      headless SVG renderer (iso/front/side/top)
   src/audit.rs       CAI-style tool-call tracing (JSONL + ring)
-  src/tools/*        the 44 tool handlers + JSON Schemas
+  src/tools/*        the 45 tool handlers + JSON Schemas
   src/dashboard.html zero-dependency dashboard (include_str!)
   skills/*.md        agent skills served at /skills
 ```
@@ -242,11 +270,11 @@ integrity checker, CRC32 + zlib inflate.
 
 | Layer | Command |
 | --- | --- |
-| Unit (36 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
+| Unit (43 tests) | `cargo test --manifest-path forge/Cargo.toml --offline` |
 | bbtool regression (18 tests) | `cargo test --manifest-path bbtool/Cargo.toml --offline` |
 | bbtool e2e | `bash scripts/verify_bbtool_e2e.sh` |
 | Rust↔Python conformance | `bash scripts/conformance.sh` |
-| forge e2e (98 asserts) | `bash scripts/test_forge.sh` |
+| forge e2e (106 asserts) | `bash scripts/test_forge.sh` |
 
 ## License
 

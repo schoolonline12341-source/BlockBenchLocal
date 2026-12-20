@@ -50,7 +50,7 @@ fi
 # --- boot ----------------------------------------------------------------
 LOG="$(mktemp -t forge-e2e.XXXXXX.log)"
 E2E_TOKEN="e2e-forge-token"
-FORGE_PORT="$PORT" FORGE_AUTH_TOKEN="$E2E_TOKEN" "$BIN" serve >"$LOG" 2>&1 &
+FORGE_PORT="$PORT" FORGE_AUTH_TOKEN="$E2E_TOKEN" FORGE_WEB=1 "$BIN" serve >"$LOG" 2>&1 &
 SRV=$!
 trap 'kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null' EXIT
 for _ in $(seq 1 100); do
@@ -205,6 +205,15 @@ check "pose collision detected"      "$(t validate_model '{}' | jq -r 'select(.r
 check "pose evidence has time"       "$(t validate_model '{}' | jq -r '[.result.findings[]? | select(.id=="anim_pose_overlap" and (.detail|test("t=")))] | length')"
 check "pose samples reported"        "$(t validate_model '{}' | jq -r '.result.pose_samples_checked')"
 
+# --- CLI-Anything integration: web_fetch + headless CLI verbs -----------
+expect_eq "cli tools catalog=45"    "$($BIN tools | jq -r '.count')" "45"
+check "cli forge call works"        "$($BIN call status '{}' | jq -r '.host')"
+expect_eq "cli web_fetch off by default" "$(env -u FORGE_WEB $BIN call web_fetch "{\"url\":\"http://127.0.0.1:${PORT}/health\"}" 2>&1 | grep -c 'web_fetch disabled')" "1"
+check "web_fetch loopback self"     "$(t web_fetch "{\"url\":\"http://127.0.0.1:${PORT}/status\"}" | jq -r 'select(.result.status==200 and (.result.body|contains("tools"))) | .ok')"
+check "web_fetch refuses file://"   "$(t web_fetch '{"url":"file:///etc/passwd"}' | jq -r '.error // empty')"
+check "web_fetch refuses metadata"  "$(t web_fetch '{"url":"http://169.254.169.254/latest/meta-data"}' | jq -r '.error // empty')"
+check "web_fetch refuses userinfo"  "$(t web_fetch '{"url":"http://user:pass@example.com/"}' | jq -r '.error // empty')"
+expect_eq "clihub bridge registered" "$(t status '{}' | jq -r '[.result.bridges[] | select(.name=="clihub" and .enabled==false)] | length')" "1"
 # --- summary -------------------------------------------------------------
 echo
 echo "== summary: ${PASS} passed, ${FAIL} failed =="

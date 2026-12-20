@@ -52,6 +52,38 @@ pub struct BridgeCfg {
     pub timeout_ms: u64,
 }
 
+/// Outbound web access for `web_fetch` (CLI-Anything-style app/site
+/// connection). Disabled by default — fail closed, like `shell`.
+#[derive(Clone, Debug)]
+pub struct WebCfg {
+    pub enabled: bool,
+    pub timeout_ms: u64,
+    pub max_bytes: usize,
+    pub max_redirects: u32,
+    /// Allow RFC1918/loopback targets (local apps). Link-local
+    /// 169.254.0.0/16 (cloud metadata) is ALWAYS denied.
+    pub allow_private: bool,
+    /// Host allowlist: empty = any host; otherwise exact or
+    /// leading-dot suffix match (".example.com").
+    pub allow: Vec<String>,
+    /// Host denylist (checked after allowlist).
+    pub deny: Vec<String>,
+}
+
+impl Default for WebCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            timeout_ms: 10_000,
+            max_bytes: 1_048_576,
+            max_redirects: 5,
+            allow_private: true,
+            allow: Vec::new(),
+            deny: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub host: String,
@@ -71,6 +103,7 @@ pub struct Config {
     /// Absolute agent-skills directory.
     pub skills_dir: PathBuf,
     pub shell: ShellCfg,
+    pub web: WebCfg,
     pub disabled_tools: Vec<String>,
     pub bridges: Vec<BridgeCfg>,
     pub mcp_name: String,
@@ -139,6 +172,21 @@ impl Config {
             Json::Array(self.shell.deny.iter().cloned().map(Json::String).collect()),
         );
         o.insert("shell", shell);
+        let mut web = Json::object();
+        web.insert("enabled", Json::Bool(self.web.enabled));
+        web.insert("timeout_ms", Json::Number(self.web.timeout_ms as f64));
+        web.insert("max_bytes", Json::Number(self.web.max_bytes as f64));
+        web.insert("max_redirects", Json::Number(f64::from(self.web.max_redirects)));
+        web.insert("allow_private", Json::Bool(self.web.allow_private));
+        web.insert(
+            "allow",
+            Json::Array(self.web.allow.iter().cloned().map(Json::String).collect()),
+        );
+        web.insert(
+            "deny",
+            Json::Array(self.web.deny.iter().cloned().map(Json::String).collect()),
+        );
+        o.insert("web", web);
         o.insert(
             "disabled_tools",
             Json::Array(self.disabled_tools.iter().cloned().map(Json::String).collect()),
@@ -186,6 +234,16 @@ fn default_bridges() -> Vec<BridgeCfg> {
             name: "craft".into(),
             enabled: false,
             command: vec!["craft-anything".into()],
+            cwd: ".".into(),
+            timeout_ms: 60_000,
+        },
+        // CLI-Anything ecosystem (https://github.com/HKUDS/CLI-Anything):
+        // `pip install cli-anything-hub` then enable this bridge to browse/
+        // install/launch agent-native CLIs through bridge_call.
+        BridgeCfg {
+            name: "clihub".into(),
+            enabled: false,
+            command: vec!["cli-hub".into()],
             cwd: ".".into(),
             timeout_ms: 60_000,
         },
@@ -323,6 +381,7 @@ fn load_inner(path: Option<&Path>, _flags: &[String]) -> Result<Config, String> 
         export_dir: workspace.join("output").join("forge"),
         skills_dir: workspace.join("forge").join("skills"),
         shell: ShellCfg::default(),
+        web: WebCfg::default(),
         disabled_tools: Vec::new(),
         bridges: default_bridges(),
         mcp_name: "bedrock-forge".into(),
@@ -386,6 +445,29 @@ fn load_inner(path: Option<&Path>, _flags: &[String]) -> Result<Config, String> 
                 cfg.shell.deny = v;
             }
         }
+        if let Some(web) = doc.get("web") {
+            if let Some(v) = bool_field(web, "enabled") {
+                cfg.web.enabled = v;
+            }
+            if let Some(v) = u64_field(web, "timeout_ms") {
+                cfg.web.timeout_ms = v.clamp(100, 60_000);
+            }
+            if let Some(v) = u64_field(web, "max_bytes") {
+                cfg.web.max_bytes = (v as usize).clamp(1024, 16 * 1024 * 1024);
+            }
+            if let Some(v) = u64_field(web, "max_redirects") {
+                cfg.web.max_redirects = (v as u32).clamp(0, 20);
+            }
+            if let Some(v) = bool_field(web, "allow_private") {
+                cfg.web.allow_private = v;
+            }
+            if let Some(v) = str_vec_field(web, "allow") {
+                cfg.web.allow = v;
+            }
+            if let Some(v) = str_vec_field(web, "deny") {
+                cfg.web.deny = v;
+            }
+        }
         if let Some(v) = str_vec_field(&doc, "disabled_tools") {
             cfg.disabled_tools = v;
         }
@@ -437,6 +519,9 @@ fn load_inner(path: Option<&Path>, _flags: &[String]) -> Result<Config, String> 
     }
     if let Ok(v) = env::var("FORGE_ALLOW_NON_LOOPBACK") {
         cfg.allow_non_loopback = matches!(v.as_str(), "1" | "true" | "yes");
+    }
+    if let Ok(v) = env::var("FORGE_WEB") {
+        cfg.web.enabled = matches!(v.as_str(), "1" | "true" | "yes");
     }
     if let Ok(v) = env::var("FORGE_DISABLED_TOOLS") {
         cfg.disabled_tools = v

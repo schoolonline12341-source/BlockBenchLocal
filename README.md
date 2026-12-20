@@ -7,7 +7,7 @@ It combines:
 2. **Frozen Self-Hosted Blockbench `5.2.2` Web Studio (`webapp/`)** — Official Blockbench `v5.2.2` bundled directly inside this repository with `blockbench_mcp` pre-installed, auto-connected over WebSocket, and wired to an authenticated, path-sandboxed workspace disk bridge (`output/`). Runs in any browser on Windows, macOS, or Linux with **zero Blockbench installation and zero auto-update drift**.
 3. **Zero-Dependency Rust `bbtool` ("Model Doctor" — [`bbtool/`](bbtool/))** — Pure safe Rust (`#![forbid(unsafe_code)]`, zero external crates, `--offline` buildable) CLI providing 15-axis 3D OBB SAT overlap validation (`bbtool validate`), deterministic `.bbmodel` → Bedrock `1.12.0` `.geo.json` + `1.8.0` `.animation.json` + `.png` compilation (`bbtool geo`), RFC-4122 `.mcaddon` packaging (`bbtool pack`), and cross-pack archive integrity verification (`bbtool check`).
 4. **Declarative Python `mobkit/` & Offline 3D Viewer (`viewer/`)** — Zero-pip-dependency Mob Builder, Bedrock schema validator, `.mcaddon` packager/checker, CDP automation (`cdp/`), and standalone Three.js **3D Mob Viewer (`docs/mob_viewer.html`)**.
-5. **Pure-Rust `bedrock-forge` AI Sandbox (`forge/`)** — Zero-external-crate, headless HTTP+MCP+REST+CLI service on **`127.0.0.1:8000`** that re-creates the Blockbench Bedrock-entity pipeline (bones/cubes/box-UV/textures/animations → validate → `.bbmodel`/`.geo.json`/`.mcaddon`) behind a **CDI (Container Dependency Injection)** tool registry with 44 sandboxed tools, JSON Schemas, agent skills, `/llms.txt`, a zero-JS-dependency dashboard, and bridges to the75-tool engine, [rea](https://github.com/morluto/rea) and [craft-anything](https://github.com/storytold/craft-anything). See [`forge/README.md`](forge/README.md).
+5. **Pure-Rust `bedrock-forge` AI Sandbox (`forge/`)** — Zero-external-crate, headless HTTP+MCP+REST+CLI service on **`127.0.0.1:8000`** that re-creates the Blockbench Bedrock-entity pipeline (bones/cubes/box-UV/textures/animations → validate → `.bbmodel`/`.geo.json`/`.mcaddon`) behind a **CDI (Container Dependency Injection)** tool registry with 45 sandboxed tools, JSON Schemas, agent skills, `/llms.txt`, a zero-JS-dependency dashboard, and bridges to the75-tool engine, [rea](https://github.com/morluto/rea) and [craft-anything](https://github.com/storytold/craft-anything). See [`forge/README.md`](forge/README.md).
 
 ---
 
@@ -86,7 +86,7 @@ cargo build --manifest-path forge/Cargo.toml --release --offline
 ./forge/target/release/forge call validate_model '{}'
 ./forge/target/release/forge call pack_mcaddon '{"namespace":"custom"}'
 
-# Prove everything end-to-end (98 assertions: modeling → export → jail → MCP):
+# Prove everything end-to-end (106 assertions: modeling → export → jail → MCP):
 bash scripts/test_forge.sh
 ```
 
@@ -165,9 +165,9 @@ npm test            # Runs all automated Node, security, headless, link/license,
 
 # Rust suites (require a Rust toolchain; zero crates.io dependencies)
 cargo test --manifest-path bbtool/Cargo.toml --offline   # Model Doctor unit tests
-cargo test --manifest-path forge/Cargo.toml --offline    # bedrock-forge unit tests (36)
+cargo test --manifest-path forge/Cargo.toml --offline    # bedrock-forge unit tests (43)
 bash scripts/verify_bbtool_e2e.sh                        # bbtool end-to-end pipeline
-bash scripts/test_forge.sh                               # bedrock-forge end-to-end (98 asserts)
+bash scripts/test_forge.sh                               # bedrock-forge end-to-end (106 asserts)
 ```
 
 ## License
