@@ -7,6 +7,9 @@ use crate::bbmodel::{
 };
 use crate::json::Json;
 
+/// (millis, values, interpolation) keyframe tuples per channel, for clip export.
+type ChannelMap<'a> = BTreeMap<&'a str, Vec<(i64, [Json; 3], String)>>;
+
 pub struct CompiledBedrock {
     pub stem: String,
     pub geo_json: Json,
@@ -197,10 +200,7 @@ pub fn build_geo_json(model: &BbModel) -> Json {
             }
             if el.parent_bone.as_deref() == Some(bone.name.as_str()) {
                 let mut loc = Json::object();
-                loc.insert(
-                    "offset",
-                    vec3_json([el.from[0], el.from[1], el.from[2]]),
-                );
+                loc.insert("offset", vec3_json([el.from[0], el.from[1], el.from[2]]));
                 locators_json.insert(el.name.clone(), loc);
             }
         }
@@ -334,13 +334,14 @@ pub fn build_animation_json(model: &BbModel) -> Json {
 
         let mut bones_obj = Json::object();
         for (bone_name, kfs) in &anim.bones {
-            let mut by_channel: BTreeMap<&str, Vec<(i64, [Json; 3], String)>> = BTreeMap::new();
+            let mut by_channel: ChannelMap = BTreeMap::new();
             for kf in kfs {
                 let millis = (kf.time * 10_000.0).round() as i64;
-                by_channel
-                    .entry(kf.channel.as_str())
-                    .or_default()
-                    .push((millis, kf.values.clone(), kf.interpolation.clone()));
+                by_channel.entry(kf.channel.as_str()).or_default().push((
+                    millis,
+                    kf.values.clone(),
+                    kf.interpolation.clone(),
+                ));
             }
             let mut bone_channels = Json::object();
             for (chan, mut pts) in by_channel {
